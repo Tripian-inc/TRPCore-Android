@@ -23,7 +23,7 @@ import kotlin.coroutines.resume
  * Every pair is first routed on foot; pairs whose walking distance reaches
  * [StepRouteInfo.WALKING_THRESHOLD_METERS] are re-routed by car in a second batch request so
  * their distance, duration and shape reflect driving. Straight-line estimates fill in for any
- * pair Mapbox returns no leg for.
+ * pair Mapbox returns no leg for and are marked [StepRouteInfo.isEstimated].
  */
 class GetTimelineStepRoutesUseCase @Inject constructor() :
     SuspendUseCase<List<StepRouteInfo>, GetTimelineStepRoutesUseCase.Params>() {
@@ -123,7 +123,8 @@ class GetTimelineStepRoutesUseCase @Inject constructor() :
             isWalking = isWalking,
             fromStepId = pair.fromStepId,
             toStepId = pair.toStepId,
-            encodedGeometry = leg?.encodedGeometry() ?: straightLineGeometry(pair.from, pair.to)
+            encodedGeometry = leg?.encodedGeometry() ?: straightLineGeometry(pair.from, pair.to),
+            isEstimated = leg == null
         )
     }
 
@@ -132,7 +133,8 @@ class GetTimelineStepRoutesUseCase @Inject constructor() :
         return walkingRoute.copy(
             distanceMeters = distance,
             durationSeconds = leg?.duration() ?: estimateDuration(distance, isWalking = false),
-            encodedGeometry = leg?.encodedGeometry() ?: walkingRoute.encodedGeometry
+            encodedGeometry = leg?.encodedGeometry() ?: walkingRoute.encodedGeometry,
+            isEstimated = leg == null
         )
     }
 

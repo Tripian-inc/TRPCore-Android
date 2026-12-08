@@ -15,6 +15,7 @@ import com.tripian.trpcore.R
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.FrAddPlanTimeTravelersBinding
 import com.tripian.trpcore.ui.timeline.adapter.DayFilterAdapter
+import com.tripian.trpcore.util.CityTimeZones
 import com.tripian.trpcore.util.LanguageConst
 
 /**
@@ -152,6 +153,7 @@ class FRTimeAndTravelers : Fragment() {
         showComposeTimePicker(
             initialTime = currentTime ?: sharedVM.defaultStartTimeForSelectedDay(),
             minTime = minTime,
+            infoText = pickerInfoText(),
             onTimeSelected = { hour, minute ->
                 val time24h = MaterialTimePickerHelper.formatTo24h(hour, minute)
                 sharedVM.setStartTime(time24h)
@@ -159,6 +161,7 @@ class FRTimeAndTravelers : Fragment() {
                 val endTime = sharedVM.endTime.value
                 if (endTime != null && !MaterialTimePickerHelper.isEndTimeAfterStartTime(time24h, endTime)) {
                     sharedVM.setEndTime(null)
+                    showEndTimeClearedMessage(true)
                 }
             }
         )
@@ -185,11 +188,34 @@ class FRTimeAndTravelers : Fragment() {
             initialTime = initialTime,
             minTime = MaterialTimePickerHelper.laterOf(startTime, sharedVM.minSelectableTimeForSelectedDay()),
             treatMidnightAsEndOfDay = true,
+            infoText = pickerInfoText(),
+            invalidTimeText = startTime?.let { TimePickerHints.endTimeMustBeAfterStartText() },
             onTimeSelected = { hour, minute ->
                 val time24h = MaterialTimePickerHelper.formatEndTimeTo24h(hour, minute)
                 sharedVM.setEndTime(time24h)
             }
         )
+    }
+
+    private fun pickerInfoText(): String? {
+        val day = sharedVM.availableDays.value?.getOrNull(sharedVM.selectedDayIndex.value ?: 0)
+        val city = sharedVM.selectedCity.value
+        return TimePickerHints.infoText(
+            timeZoneId = CityTimeZones.timezoneFor(city?.id) ?: city?.timezone,
+            day = day,
+            hasTodayFloor = sharedVM.minSelectableTimeForSelectedDay() != null
+        )
+    }
+
+    private fun showEndTimeClearedMessage(visible: Boolean) {
+        val view = _binding?.tvEndTimeCleared ?: return
+        if (visible) view.text = TimePickerHints.endTimeClearedText()
+        view.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    private fun showStartingPoint(text: String) {
+        binding.tvStartingPoint.text = text
+        binding.tvStartingPoint.setTextColor(requireContext().getColor(R.color.trp_text_primary))
     }
 
     private fun setupTravelers() {
@@ -212,11 +238,12 @@ class FRTimeAndTravelers : Fragment() {
 
         sharedVM.selectedDayIndex.observe(viewLifecycleOwner) { index ->
             dayFilterAdapter?.setSelectedPosition(index)
+            showEndTimeClearedMessage(false)
         }
 
         sharedVM.startingPointName.observe(viewLifecycleOwner) { name ->
             if (name != null) {
-                binding.tvStartingPoint.text = name
+                showStartingPoint(name)
             }
         }
 
@@ -224,11 +251,9 @@ class FRTimeAndTravelers : Fragment() {
             if (key != null) {
                 val cityName = sharedVM.selectedCity.value?.name
                 val cityCenterLabel = TRPCore.core.miscRepository.getLanguageValueForKey(key)
-                binding.tvStartingPoint.text = if (cityName != null) {
-                    "$cityName | $cityCenterLabel"
-                } else {
-                    cityCenterLabel
-                }
+                showStartingPoint(
+                    if (cityName != null) "$cityName | $cityCenterLabel" else cityCenterLabel
+                )
             }
         }
 
@@ -236,11 +261,9 @@ class FRTimeAndTravelers : Fragment() {
             val key = sharedVM.startingPointNameKey.value
             if (key != null && sharedVM.startingPointName.value == null) {
                 val cityCenterLabel = TRPCore.core.miscRepository.getLanguageValueForKey(key)
-                binding.tvStartingPoint.text = if (city?.name != null) {
-                    "${city.name} | $cityCenterLabel"
-                } else {
-                    cityCenterLabel
-                }
+                showStartingPoint(
+                    if (city?.name != null) "${city.name} | $cityCenterLabel" else cityCenterLabel
+                )
             }
         }
 
@@ -258,6 +281,7 @@ class FRTimeAndTravelers : Fragment() {
         sharedVM.endTime.observe(viewLifecycleOwner) { time ->
             val selectText = TRPCore.core.miscRepository.getLanguageValueForKey(LanguageConst.ADD_PLAN_SELECT)
             binding.tvEndTime.text = time?.let { MaterialTimePickerHelper.formatEndTimeTo12h(it) } ?: selectText
+            if (time != null) showEndTimeClearedMessage(false)
             binding.tvEndTime.setTextColor(
                 requireContext().getColor(
                     if (time != null) R.color.trp_text_primary

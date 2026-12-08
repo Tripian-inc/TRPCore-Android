@@ -51,11 +51,15 @@ object BookedActivityPairing {
 
     /**
      * Booked pairing followed by reserved pairing on the leftover items.
-     * [missingItems] is what still needs a new booked segment.
+     * [missingItems] is what still needs a new booked segment; [addableItems] is the part of
+     * it that may be created this open, leaving out items whose product lookup failed.
      */
     data class SyncPlan(val booked: Result, val reserved: Result) {
         val missingItems: List<SegmentActivityItem>
             get() = reserved.unmatchedItems
+
+        val addableItems: List<SegmentActivityItem>
+            get() = missingItems.filterNot { it.productLookupFailed }
     }
 
     /** Runs the full booked → reserved pairing for one timeline snapshot. */

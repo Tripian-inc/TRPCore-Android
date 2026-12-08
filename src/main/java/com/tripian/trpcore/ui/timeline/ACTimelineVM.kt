@@ -18,17 +18,21 @@ import com.tripian.trpcore.analytics.TRPAnalyticsEvent
 import com.tripian.trpcore.analytics.TRPAnalyticsItemType
 import com.tripian.trpcore.analytics.TRPAnalyticsParam
 import com.tripian.trpcore.analytics.TRPAnalyticsScreen
+import com.tripian.trpcore.base.ApiErrorMapper
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.domain.DoLightLogin
+import com.tripian.trpcore.domain.LightLoginHandoff
 import com.tripian.trpcore.domain.model.MapStep
 import com.tripian.trpcore.domain.model.itinerary.ItineraryWithActivities
 import com.tripian.trpcore.domain.model.itinerary.SegmentDestinationItem
 import com.tripian.trpcore.domain.model.itinerary.SegmentFavoriteItem
 import com.tripian.trpcore.domain.model.timeline.AddPlanData
+import com.tripian.trpcore.domain.model.timeline.AddPlanTimeRules
 import com.tripian.trpcore.domain.model.timeline.AddPlanMode
 import com.tripian.trpcore.domain.model.timeline.MapMarkersMode
 import com.tripian.trpcore.domain.model.timeline.PlannedActivitySource
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
 import com.tripian.trpcore.domain.model.timeline.StepRouteInfo
 import com.tripian.trpcore.domain.model.timeline.FlatRouteChain
 import com.tripian.trpcore.domain.model.timeline.generatedWithoutPois
@@ -68,22 +72,26 @@ import com.tripian.trpcore.sdk.TRPCoreErrorCode
 import com.tripian.trpcore.ui.timeline.adapter.MapBottomItem
 import com.tripian.trpcore.util.ActivityIdFormat
 import com.tripian.trpcore.util.AlertType
+import com.tripian.trpcore.util.CityTimeZones
+import com.tripian.trpcore.ui.timeline.addplan.TimePickerHints
+import com.tripian.trpcore.util.DeletedActivitiesStore
 import com.tripian.trpcore.util.LanguageConst
 import java.util.concurrent.TimeUnit
 import com.tripian.trpcore.util.extensions.applyScheduledPrice
 import com.tripian.trpcore.util.extensions.cityNameKey
 import com.tripian.trpcore.util.extensions.isFlexibleActivity
-import com.tripian.trpcore.util.extensions.isPastDay
-import com.tripian.trpcore.util.extensions.isTodayDate
 import com.tripian.trpcore.util.Preferences
+import com.tripian.trpcore.util.TimeSpanRule
 import com.tripian.trpcore.util.extensions.hideLoading
 import com.tripian.trpcore.util.extensions.showLoading
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 import javax.inject.Inject
 
 /**
@@ -183,9 +191,9 @@ class ACTimelineVM @Inject constructor(
     // Route info cache - maps segmentIndex to route info list
     private val _routeInfoCache = mutableMapOf<Int, List<StepRouteInfo>>()
 
-    // Conflict banner dismissal: the day index on which the user dismissed it.
-    // -1 = no dismissal in effect. Tracked per-day so switching back restores the dismiss.
-    private var conflictBannerDismissedDayIndex: Int = -1
+    private val conflictBannerDismissals = ConflictBannerDismissals()
+
+    private val conflictBandReveal = ConflictBandReveal()
 
     private val _routeInfoUpdated = MutableLiveData<Int?>()
     val routeInfoUpdated: LiveData<Int?> = _routeInfoUpdated
@@ -273,6 +281,23 @@ class ACTimelineVM @Inject constructor(
      */
     private var pendingDeletionSegmentIndices: Set<Int> = emptySet()
 
+    /** Closed from the start of the initial sync until its post-sync deletion has settled. */
+    internal val syncGate = TimelineSyncGate()
+
+    /**
+     * True when the sync changed the server after the last successful timeline fetch, so the
+     * indices on screen may no longer match the server's.
+     */
+    private var timelineStale = false
+
+    private val writesRunImmediately: Boolean
+        get() = syncGate.isIdle && !timelineStale
+
+    private val _openPlanEntry = MutableLiveData<PlanEntry?>()
+
+    /** One-shot request to open a plan-add screen once the background sync has finished. */
+    val openPlanEntry: LiveData<PlanEntry?> = _openPlanEntry
+
     // Onboarding is dispatched only once, after the first timeline load.
     private var onboardingDispatched = false
 
@@ -307,7 +332,7 @@ class ACTimelineVM @Inject constructor(
         val currencyInput = when {
             !currencyFromIntent.isNullOrEmpty() -> currencyFromIntent
             currencyFromPrefs.isNotEmpty() -> currencyFromPrefs
-            else -> "EUR"
+            else -> TRPCore.host.fallbackCurrency(TRPCore.core.appConfig.appCurrency)
         }
 
         val currencyCode = com.tripian.trpcore.util.CurrencyUtil.resolveCurrencyCode(currencyInput)
@@ -559,10 +584,15 @@ class ACTimelineVM @Inject constructor(
 
     /**
      * Performs light login in background immediately when ACTimeline opens.
-     * Runs in parallel with language loading and onboarding.
+     * Runs in parallel with language loading and onboarding. Skipped when the splash that
+     * opened this timeline has just logged the same identity in ([LightLoginHandoff]).
      */
     private fun performLightLoginInBackground() {
         if (isLoginInProgress || isLoggedIn) return
+        if (LightLoginHandoff.shared.consume(doLightLogin.resolveUniqueId(uniqueId))) {
+            isLoggedIn = true
+            return
+        }
 
         isLoginInProgress = true
         _error.value = null
@@ -576,7 +606,7 @@ class ACTimelineVM @Inject constructor(
                 .onFailure { t ->
                     val errorModel = t.toErrorModel()
                     isLoginInProgress = false
-                    _error.value = errorModel.errorDesc ?: "Login failed"
+                    _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
                     TRPCore.notifyError(errorModel.errorDesc ?: "Login failed")
                 }
         }
@@ -630,7 +660,7 @@ class ACTimelineVM @Inject constructor(
 
             else -> {
                 hideLoading()
-                _error.value = "No trip hash or itinerary provided"
+                _error.value = getLanguageForKey(LanguageConst.COMMON_ERROR)
             }
         }
     }
@@ -653,7 +683,7 @@ class ACTimelineVM @Inject constructor(
 
         if (coordinates.isEmpty()) {
             hideLoading()
-            _error.value = "No valid coordinates found"
+            _error.value = getLanguageForKey(LanguageConst.COMMON_ERROR)
             return
         }
 
@@ -669,7 +699,7 @@ class ACTimelineVM @Inject constructor(
                 .onFailure { t ->
                     val errorModel = t.toErrorModel()
                     hideLoading()
-                    _error.value = errorModel.errorDesc ?: "City resolve failed"
+                    _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
                     TRPCore.notifyError(errorModel.errorDesc ?: "City resolve failed")
                 }
         }
@@ -752,7 +782,7 @@ class ACTimelineVM @Inject constructor(
                 }
                 .onFailure { t ->
                     val errorModel = t.toErrorModel()
-                    _error.value = errorModel.errorDesc
+                    _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
                     TRPCore.notifyError(errorModel.errorDesc ?: "Timeline creation failed")
                     hideLottieLoading()
                 }
@@ -817,7 +847,7 @@ class ACTimelineVM @Inject constructor(
                 }
                 .onFailure { t ->
                     val errorModel = t.toErrorModel()
-                    _error.value = errorModel.errorDesc
+                    _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
                     TRPCore.notifyError(errorModel.errorDesc ?: "Timeline creation failed")
                     hideLottieLoading()
                 }
@@ -837,7 +867,7 @@ class ACTimelineVM @Inject constructor(
                 .onFailure { t ->
                     val errorModel = t.toErrorModel()
                     hideLottieLoading()
-                    _error.value = errorModel.errorDesc ?: "Timeline generation failed"
+                    _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
                     TRPCore.notifyError(errorModel.errorDesc ?: "Timeline generation failed")
                 }
         }
@@ -858,6 +888,7 @@ class ACTimelineVM @Inject constructor(
         viewModelScope.launch {
             runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
                 .onSuccess { timeline ->
+                    timelineStale = false
                     val itineraryData = itinerary
                     when {
                         // Host policy: when the new reservations fall entirely
@@ -880,7 +911,7 @@ class ACTimelineVM @Inject constructor(
                 }
                 .onFailure { t ->
                     val errorModel = t.toErrorModel()
-                    _error.value = errorModel.errorDesc
+                    _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
                     TRPCore.notifyError(errorModel.errorDesc ?: "Timeline fetch failed")
                     hideLottieLoading()
                 }
@@ -933,7 +964,7 @@ class ACTimelineVM @Inject constructor(
         viewModelScope.launch {
             runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
                 .onSuccess { timeline ->
-                    processTimeline(timeline)
+                    processFetchedTimeline(timeline)
                     hideLottieLoading()
                     com.tripian.trpcore.domain.manager.TimelineRefreshState.setCompleted()
                     com.tripian.trpcore.domain.manager.TimelineRefreshState.setIdle()
@@ -1052,7 +1083,7 @@ class ACTimelineVM @Inject constructor(
 
         if (days.isNotEmpty()) {
             if (!initialDayAutoSelected) {
-                val todayIndex = days.indexOfFirst { it.isTodayDate() }
+                val todayIndex = days.indexOfFirst { CityTimeZones.isDayToday(it, timeZoneIdForDay(it)) }
                 _selectedDayIndex.value = if (todayIndex >= 0) todayIndex else 0
                 initialDayAutoSelected = true
             } else {
@@ -1076,7 +1107,14 @@ class ACTimelineVM @Inject constructor(
         triggerAvailabilitySweep(timeline)
     }
 
+    /** Publishes a timeline just fetched from the server; it is no longer stale. */
+    private fun processFetchedTimeline(timeline: Timeline) {
+        timelineStale = false
+        processTimeline(timeline)
+    }
+
     override fun onCleared() {
+        syncGate.dropAll()
         availabilityCheckManager.cancel()
         super.onCleared()
     }
@@ -1288,8 +1326,7 @@ class ACTimelineVM @Inject constructor(
      * cached route info so async refreshes don't wipe them off the UI.
      */
     private fun updateDisplayItems() {
-        val items = buildDisplayItems() ?: return
-        _displayItems.value = items
+        val items = publishDisplayItems() ?: return
 
         if (usesFlatTimeline) {
             requestMissingFlatRoutes(items)
@@ -1299,12 +1336,38 @@ class ACTimelineVM @Inject constructor(
         updateMapSteps()
     }
 
+    /** The selected day's list as built, with the conflicting item ids of its band when one is shown. */
+    private class DayDisplay(
+        val items: List<TimelineDisplayItem>,
+        val dayKey: String,
+        val bandConflictIds: Set<String>?
+    )
+
+    /**
+     * Builds and publishes the selected day's list, recording whether the screen has to
+     * scroll its conflict band into view. Returns the published items.
+     */
+    private fun publishDisplayItems(): List<TimelineDisplayItem>? {
+        val display = buildDisplayItems() ?: return null
+        conflictBandReveal.onPublished(display.dayKey, display.bandConflictIds)
+        _displayItems.value = display.items
+        return display.items
+    }
+
+    /**
+     * One-shot: true when the list just published starts with a conflict band that has to be
+     * scrolled into view once the list is committed: the band just appeared, the day changed,
+     * or an item that was not conflicting started to conflict. Retimed or resolved conflicts
+     * do not trigger it.
+     */
+    fun consumeConflictBandReveal(): Boolean = conflictBandReveal.consume()
+
     /**
      * Builds the selected day's display items, carrying over the Recommendations
      * expand state and cached route info, with the conflict banner prepended when due.
      * Null when the timeline or the selected day is not available.
      */
-    private fun buildDisplayItems(): List<TimelineDisplayItem>? {
+    private fun buildDisplayItems(): DayDisplay? {
         val timeline = _timeline.value ?: return null
         val days = _availableDays.value ?: return null
         val selectedIndex = _selectedDayIndex.value ?: 0
@@ -1340,35 +1403,49 @@ class ACTimelineVM @Inject constructor(
             }
         }
 
-        return injectConflictBannerIfNeeded(itemsWithPreservedState, selectedIndex)
+        return injectConflictBannerIfNeeded(itemsWithPreservedState, timeline, selectedDate)
     }
 
     /**
-     * Prepends a [TimelineDisplayItem.ConflictWarning] when the day's items contain a
-     * conflict and the user hasn't dismissed the banner on this day.
+     * Prepends a [TimelineDisplayItem.ConflictWarning] when any item of the day conflicts,
+     * collapsed city sections included, unless the user dismissed the banner while every
+     * currently conflicting item was already conflicting.
      */
     private fun injectConflictBannerIfNeeded(
         items: List<TimelineDisplayItem>,
-        dayIndex: Int
-    ): List<TimelineDisplayItem> {
-        if (dayIndex == conflictBannerDismissedDayIndex) return items
-        val hasConflict = items.any {
-            (it is TimelineDisplayItem.BookedActivity && it.hasConflict) ||
-                    (it is TimelineDisplayItem.ManualPoi && it.hasConflict) ||
-                    (it is TimelineDisplayItem.PlanStep && it.hasConflict) ||
-                    (it is TimelineDisplayItem.Recommendations && it.conflictingStepIds.isNotEmpty())
+        timeline: Timeline,
+        date: Date
+    ): DayDisplay {
+        val dayKey = date.toApiDateString()
+        val conflictIds = dayConflictIds(timeline, date)
+        if (!conflictBannerDismissals.shouldShow(dayKey, conflictIds)) {
+            return DayDisplay(items, dayKey, bandConflictIds = null)
         }
-        if (!hasConflict) return items
-        return listOf(TimelineDisplayItem.ConflictWarning) + items
+        return DayDisplay(listOf(TimelineDisplayItem.ConflictWarning) + items, dayKey, conflictIds)
     }
 
+    /** Ids of every conflicting item on [date], whether or not its city section is collapsed. */
+    private fun dayConflictIds(timeline: Timeline, date: Date): Set<String> =
+        ConflictBannerDismissals.conflictIdsOf(
+            displayItemBuilder.conflictStampedItems(
+                timeline = timeline,
+                date = date,
+                cities = _cities.value ?: emptyList(),
+                hiddenSegmentIndices = pendingDeletionSegmentIndices
+            )
+        )
+
     /**
-     * Dismiss the conflict banner for the current day. The flag is per-day, so switching
-     * to a different day reopens the banner there if conflicts exist; coming back later
-     * still keeps it dismissed on the original day.
+     * Dismisses the conflict banner for the selected day's currently conflicting items; it
+     * returns on that day only when another item starts to conflict, and other days are
+     * unaffected.
      */
     fun dismissConflictBanner() {
-        conflictBannerDismissedDayIndex = _selectedDayIndex.value ?: 0
+        val timeline = _timeline.value
+        val date = _availableDays.value?.getOrNull(_selectedDayIndex.value ?: 0)
+        if (timeline != null && date != null) {
+            conflictBannerDismissals.dismiss(date.toApiDateString(), dayConflictIds(timeline, date))
+        }
         updateDisplayItems()
     }
 
@@ -1426,6 +1503,25 @@ class ACTimelineVM @Inject constructor(
         _timeline.value?.plannedPoiIdsByDay() ?: emptyMap()
 
     /**
+     * "yyyy-MM-dd" → the timed plans of each trip day that take part in conflict
+     * detection; the AddPlan flow checks a new plan's time against them.
+     */
+    fun plannedTimeSlotsByDay(): Map<String, List<PlannedTimeSlot>> {
+        val timeline = _timeline.value ?: return emptyMap()
+        val cities = _cities.value.orEmpty()
+        return _availableDays.value.orEmpty()
+            .associate { day ->
+                day.toApiDateString() to displayItemBuilder.plannedTimeSlots(
+                    timeline = timeline,
+                    date = day,
+                    cities = cities,
+                    hiddenSegmentIndices = pendingDeletionSegmentIndices
+                )
+            }
+            .filterValues { it.isNotEmpty() }
+    }
+
+    /**
      * Activity ids the engine must not suggest for [dayKey]: booked/reserved activities
      * anywhere in the trip, plus activity steps already planned on that day.
      *
@@ -1466,11 +1562,18 @@ class ACTimelineVM @Inject constructor(
             ?.map { ActivityIdFormat.make(it.productId, it.providerId, it.cityId ?: cityId) }
             .orEmpty()
 
-        val removedFavorites = com.tripian.trpcore.util.RemovedFavoritesStore
-            .removedBaseIds(preferences, _tripHash)
-            .map { ActivityIdFormat.make(it, cityId = cityId) }
+        val userExcluded = DeletedActivitiesStore.excludedEntries(
+            com.tripian.trpcore.util.RemovedFavoritesStore.removedBaseIds(preferences, _tripHash),
+            DeletedActivitiesStore.deletedEntries(preferences, _tripHash)
+        ).map { entry ->
+            ActivityIdFormat.make(
+                entry,
+                DeletedActivitiesStore.providerIdOf(entry) ?: ActivityIdFormat.DEFAULT_PROVIDER_ID,
+                cityId
+            )
+        }
 
-        return (planned + removedFavorites)
+        return (planned + userExcluded)
             .filter { it.isNotEmpty() }
             .distinct()
     }
@@ -1494,71 +1597,141 @@ class ACTimelineVM @Inject constructor(
             return
         }
 
-        existingPlanIds = _timeline.value?.plans
+        val startTime = data.startTime ?: "10:00"
+        val endTime = data.endTime ?: "18:00"
+        if (AddPlanTimeRules.isStartInPast(selectedDate, startTime, CityTimeZones.nowInCity(validCity))) {
+            _smartCreateError.value = TimePickerHints.pastTimesUnavailableText()
+            return
+        }
+
+        if (writesRunImmediately) {
+            existingPlanIds = currentPlanIds()
+            _smartCreateInProgress.value = true
+            val request = smartSegmentRequest(validCity, selectedDate, startTime, endTime)
+            viewModelScope.launch { performSmartSegmentCreate(data, validCity, request) }
+            return
+        }
+
+        _smartCreateInProgress.value = true
+        launchGatedWrite(
+            onRefreshFailed = { error ->
+                _smartCreateInProgress.value = false
+                _smartCreateError.value = userErrorText(error)
+            }
+        ) {
+            existingPlanIds = currentPlanIds()
+            val request = smartSegmentRequest(validCity, selectedDate, startTime, endTime)
+            performSmartSegmentCreate(data, validCity, request)
+        }
+    }
+
+    /**
+     * Runs [action] through [syncGate]. While the timeline is stale it is re-fetched silently
+     * first; when that fetch fails, [action] does not run and [onRefreshFailed] closes the
+     * write and shows its error. The timeline then stays stale.
+     */
+    private fun launchGatedWrite(onRefreshFailed: (Throwable) -> Unit, action: suspend () -> Unit) {
+        viewModelScope.launch {
+            syncGate.runWhenOpen {
+                val refreshError = refreshIfStale()
+                if (refreshError == null) action() else onRefreshFailed(refreshError)
+            }
+        }
+    }
+
+    /** @return null when the timeline is current, otherwise why the stale timeline could not be re-fetched. */
+    private suspend fun refreshIfStale(): Throwable? {
+        if (!timelineStale) return null
+        val result = runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
+        currentCoroutineContext().ensureActive()
+        val fresh = result.getOrElse { return it }
+        clearRouteInfoCache()
+        applySilentRefresh(fresh)
+        return null
+    }
+
+    private fun userErrorText(error: Throwable): String =
+        getLanguageForKey(ApiErrorMapper.userMessageKey(error))
+
+    /** Publishes a silently fetched timeline and drops the segments hidden for background deletion. */
+    private fun applySilentRefresh(fresh: Timeline) {
+        pendingDeletionSegmentIndices = emptySet()
+        processFetchedTimeline(fresh)
+    }
+
+    /** Title, window and exclusions of a smart segment, read from the timeline at send time. */
+    private class SmartSegmentRequest(
+        val title: String,
+        val startDate: String,
+        val endDate: String,
+        val excludedActivityIds: List<String>
+    )
+
+    private fun currentPlanIds(): Set<String> =
+        _timeline.value?.plans
             ?.map { it.id }
             ?.filter { it.isNotEmpty() }
             ?.toSet() ?: emptySet()
 
-        _smartCreateInProgress.value = true
-
-        val title = generateSegmentTitle(validCity, selectedDate)
-
+    private fun smartSegmentRequest(
+        city: City,
+        selectedDate: Date,
+        startTime: String,
+        endTime: String
+    ): SmartSegmentRequest {
         val dateStr = selectedDate.toApiDateString()
-        val startDateTimeStr = if (data.startTime != null) {
-            "$dateStr ${data.startTime}"
-        } else {
-            "$dateStr 10:00"
-        }
-        val endDateTimeStr = if (data.endTime != null) {
-            "$dateStr ${data.endTime}"
-        } else {
-            "$dateStr 18:00"
-        }
+        return SmartSegmentRequest(
+            title = generateSegmentTitle(city, selectedDate),
+            startDate = "$dateStr $startTime",
+            endDate = "$dateStr $endTime",
+            excludedActivityIds = collectExcludedActivityIds(dateStr, city.id)
+        )
+    }
 
-        val excludedActivityIds = collectExcludedActivityIds(dateStr, validCity.id)
-
-        viewModelScope.launch {
-            runCatching {
-                createSegmentUseCase(
-                    CreateSegmentUseCase.Params(
-                        tripHash = _tripHash,
-                        title = title,
-                        cityId = validCity.id,
-                        startDate = startDateTimeStr,
-                        endDate = endDateTimeStr,
-                        adults = data.travelers,
-                        children = 0,
-                        activityFreeText = data.smartCategoriesAsString,
-                        excludedActivityIds = excludedActivityIds,
-                        smartRecommendation = true,
-                        accommodation = data.startingPointAccommodation
+    private suspend fun performSmartSegmentCreate(
+        data: AddPlanData,
+        validCity: City,
+        request: SmartSegmentRequest
+    ) {
+        runCatching {
+            createSegmentUseCase(
+                CreateSegmentUseCase.Params(
+                    tripHash = _tripHash,
+                    title = request.title,
+                    cityId = validCity.id,
+                    startDate = request.startDate,
+                    endDate = request.endDate,
+                    adults = data.travelers,
+                    children = 0,
+                    activityFreeText = data.smartCategoriesAsString,
+                    excludedActivityIds = request.excludedActivityIds,
+                    smartRecommendation = true,
+                    accommodation = data.startingPointAccommodation
+                )
+            )
+        }
+            .onSuccess {
+                TRPAnalytics.log(
+                    TRPAnalyticsEvent.STEP_ADDED,
+                    mapOf(
+                        TRPAnalyticsParam.SOURCE to TRPAnalyticsScreen.ADD_PLAN,
+                        TRPAnalyticsParam.TRIP_HASH to _tripHash,
+                        TRPAnalyticsParam.DAY_INDEX to data.selectedDayIndex,
+                        TRPAnalyticsParam.ITEM_TYPE to TRPAnalyticsItemType.SMART_RECOMMENDATION,
+                        TRPAnalyticsParam.CATEGORIES to data.selectedCategories,
+                        TRPAnalyticsParam.CITY_ID to validCity.id,
+                        TRPAnalyticsParam.TIME to "${data.startTime}-${data.endTime}"
                     )
                 )
+                _smartCreateInProgress.value = false
+                _smartSegmentCreated.value = data.selectedDayIndex
+                showLottieLoading()
+                waitForSegmentGeneration()
             }
-                .onSuccess {
-                    TRPAnalytics.log(
-                        TRPAnalyticsEvent.STEP_ADDED,
-                        mapOf(
-                            TRPAnalyticsParam.SOURCE to TRPAnalyticsScreen.ADD_PLAN,
-                            TRPAnalyticsParam.TRIP_HASH to _tripHash,
-                            TRPAnalyticsParam.DAY_INDEX to data.selectedDayIndex,
-                            TRPAnalyticsParam.ITEM_TYPE to TRPAnalyticsItemType.SMART_RECOMMENDATION,
-                            TRPAnalyticsParam.CATEGORIES to data.selectedCategories,
-                            TRPAnalyticsParam.CITY_ID to validCity.id,
-                            TRPAnalyticsParam.TIME to "${data.startTime}-${data.endTime}"
-                        )
-                    )
-                    _smartCreateInProgress.value = false
-                    _smartSegmentCreated.value = data.selectedDayIndex
-                    showLottieLoading()
-                    waitForSegmentGeneration()
-                }
-                .onFailure { t ->
-                    val errorModel = t.toErrorModel()
-                    _smartCreateInProgress.value = false
-                    _smartCreateError.value = errorModel.errorDesc
-                }
-        }
+            .onFailure {
+                _smartCreateInProgress.value = false
+                _smartCreateError.value = getLanguageForKey(ApiErrorMapper.userMessageKey(it))
+            }
     }
 
     private fun waitForSegmentGeneration() {
@@ -1572,8 +1745,9 @@ class ACTimelineVM @Inject constructor(
                     } catch (e: Exception) {
                         null
                     }
-                    processTimeline(timeline)
-                    if (!newPlanId.isNullOrEmpty()) {
+                    conflictBandReveal.withForcedReveal { processTimeline(timeline) }
+                    val bandShown = _displayItems.value?.firstOrNull() is TimelineDisplayItem.ConflictWarning
+                    if (!newPlanId.isNullOrEmpty() && !bandShown) {
                         _scrollToNewSegmentPlanId.value = newPlanId
                     }
                     hideLottieLoading()
@@ -1611,26 +1785,54 @@ class ACTimelineVM @Inject constructor(
 
     fun deleteSegment(segmentIndex: Int) {
         showBottomSheetLoader(LanguageConst.LOADING_TEXT_REMOVING_FROM_PLAN, "Removing from plan")
-        val removedSegment = _timeline.value?.tripProfile?.segments?.getOrNull(segmentIndex)
-
-        viewModelScope.launch {
-            runCatching { deleteSegmentUseCase(DeleteSegmentUseCase.Params(_tripHash, segmentIndex)) }
-                .onSuccess {
-                    removedSegment?.let { logSegmentEvent(TRPAnalyticsEvent.STEP_REMOVED, it) }
-                    val mutated = applyLocalSegmentDelete(segmentIndex)
-                    hideLottieLoading()
-                    if (mutated) {
-                        republishCurrentTimeline()
-                    } else {
-                        refreshTimeline()
-                    }
-                }
-                .onFailure { t ->
-                    val errorModel = t.toErrorModel()
-                    _error.value = errorModel.errorDesc
-                    hideLottieLoading()
-                }
+        if (writesRunImmediately) {
+            viewModelScope.launch { performDeleteSegment(segmentIndex) }
+            return
         }
+
+        val key = segmentKeyAt(segmentIndex)
+        launchGatedWrite(
+            onRefreshFailed = { error ->
+                hideLottieLoading()
+                _error.value = userErrorText(error)
+            }
+        ) {
+            val currentIndex = key?.locateIn(_timeline.value?.tripProfile?.segments)
+            if (currentIndex == null) {
+                hideLottieLoading()
+            } else {
+                performDeleteSegment(currentIndex)
+            }
+        }
+    }
+
+    private fun segmentKeyAt(segmentIndex: Int): TimelineSegmentKey? =
+        _timeline.value?.tripProfile?.segments?.getOrNull(segmentIndex)?.let(TimelineSegmentKey::of)
+
+    private fun stepExists(stepId: Int): Boolean =
+        _timeline.value?.plans?.any { plan -> plan.steps?.any { it.id == stepId } == true } == true
+
+    private suspend fun performDeleteSegment(segmentIndex: Int) {
+        val removedSegment = _timeline.value?.tripProfile?.segments?.getOrNull(segmentIndex)
+        val deletedActivityIds = recordableSegmentEntries(segmentIndex)
+
+        runCatching { deleteSegmentUseCase(DeleteSegmentUseCase.Params(_tripHash, segmentIndex)) }
+            .onSuccess {
+                DeletedActivitiesStore.addDeleted(preferences, _tripHash, deletedActivityIds)
+                removedSegment?.let { logSegmentEvent(TRPAnalyticsEvent.STEP_REMOVED, it) }
+                val mutated = applyLocalSegmentDelete(segmentIndex)
+                hideLottieLoading()
+                showItemRemovedToast()
+                if (mutated) {
+                    republishCurrentTimeline()
+                } else {
+                    refreshTimeline()
+                }
+            }
+            .onFailure { t ->
+                _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
+                hideLottieLoading()
+            }
     }
 
     /**
@@ -1641,45 +1843,107 @@ class ACTimelineVM @Inject constructor(
     private fun applyLocalSegmentDelete(segmentIndex: Int): Boolean {
         val tl = _timeline.value ?: return false
         val segments = tl.tripProfile?.segments ?: return false
-        if (segmentIndex !in segments.indices) return false
-
-        val mutableSegments = segments as? MutableList<TimelineSegment>
-            ?: segments.toMutableList().also { tl.tripProfile?.segments = it }
-        mutableSegments.removeAt(segmentIndex)
-
-        tl.plans?.let { plans ->
-            if (segmentIndex < plans.size) {
-                val mutablePlans =
-                    plans as? MutableList<com.tripian.one.api.timeline.model.TimelinePlan>
-                        ?: plans.toMutableList().also { tl.plans = it }
-                mutablePlans.removeAt(segmentIndex)
-            }
-        }
+        val updatedSegments = TimelineCacheEdits.withoutIndex(segments, segmentIndex) ?: return false
+        tl.tripProfile?.segments = updatedSegments
+        tl.plans
+            ?.let { plans -> TimelineCacheEdits.withoutIndex(plans, segmentIndex) }
+            ?.let { tl.plans = it }
         return true
     }
 
     fun deleteStep(stepId: Int) {
         showBottomSheetLoader(LanguageConst.LOADING_TEXT_REMOVING_FROM_PLAN, "Removing from plan")
-        val removedStep = analyticsStepById(stepId)
-
-        viewModelScope.launch {
-            runCatching { deleteStepUseCase(DeleteStepUseCase.Params(stepId)) }
-                .onSuccess {
-                    removedStep?.let { logStepEvent(TRPAnalyticsEvent.STEP_REMOVED, it) }
-                    val mutated = applyLocalStepDelete(stepId)
-                    hideLottieLoading()
-                    if (mutated) {
-                        republishCurrentTimeline()
-                    } else {
-                        refreshTimeline()
-                    }
-                }
-                .onFailure { t ->
-                    val errorModel = t.toErrorModel()
-                    _error.value = errorModel.errorDesc
-                    hideLottieLoading()
-                }
+        if (writesRunImmediately) {
+            viewModelScope.launch { performDeleteStep(stepId) }
+            return
         }
+
+        launchGatedWrite(
+            onRefreshFailed = { error ->
+                hideLottieLoading()
+                _error.value = userErrorText(error)
+            }
+        ) {
+            if (stepExists(stepId)) {
+                performDeleteStep(stepId)
+            } else {
+                hideLottieLoading()
+            }
+        }
+    }
+
+    private suspend fun performDeleteStep(stepId: Int) {
+        val removedStep = analyticsStepById(stepId)
+        val deletedActivityIds = recordableStepEntries(stepId)
+
+        runCatching { deleteStepUseCase(DeleteStepUseCase.Params(stepId)) }
+            .onSuccess {
+                DeletedActivitiesStore.addDeleted(preferences, _tripHash, deletedActivityIds)
+                removedStep?.let { logStepEvent(TRPAnalyticsEvent.STEP_REMOVED, it) }
+                val mutated = applyLocalStepDelete(stepId)
+                hideLottieLoading()
+                showItemRemovedToast()
+                if (mutated) {
+                    republishCurrentTimeline()
+                } else {
+                    refreshTimeline()
+                }
+            }
+            .onFailure { t ->
+                _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(t))
+                hideLottieLoading()
+            }
+    }
+
+    /**
+     * Store entries for the activities the user deletes with the segment at [segmentIndex]:
+     * the user-added activity of a reserved segment (default provider) and its plan's activity steps.
+     */
+    private fun recordableSegmentEntries(segmentIndex: Int): Set<String> {
+        val tl = _timeline.value ?: return emptySet()
+        val segment = tl.tripProfile?.segments?.getOrNull(segmentIndex) ?: return emptySet()
+        val userAddedActivity = segment.additionalData?.activityId
+            ?.takeIf { segment.segmentType == SegmentType.RESERVED_ACTIVITY }
+            ?.let { DeletedActivitiesStore.Candidate(it) }
+        val candidates = listOfNotNull(userAddedActivity) +
+            tl.planFor(segment)?.steps.orEmpty().mapNotNull { it.deletedActivityCandidate() }
+        return DeletedActivitiesStore.recordableEntries(segment.segmentType, candidates, bookedMatchKeys(tl))
+    }
+
+    /** Store entry for the activity the user deletes with the step [stepId]; none for places and host bookings. */
+    private fun recordableStepEntries(stepId: Int): Set<String> {
+        val tl = _timeline.value ?: return emptySet()
+        val plan = tl.plans?.firstOrNull { plan -> plan.steps?.any { it.id == stepId } == true }
+            ?: return emptySet()
+        val step = plan.steps?.firstOrNull { it.id == stepId } ?: return emptySet()
+        val segmentType = tl.tripProfile?.segments
+            ?.firstOrNull { tl.planFor(it)?.id == plan.id }
+            ?.segmentType
+        return DeletedActivitiesStore.recordableEntries(
+            segmentType,
+            listOfNotNull(step.deletedActivityCandidate()),
+            bookedMatchKeys(tl)
+        )
+    }
+
+    private fun com.tripian.one.api.timeline.model.TimelineStep.deletedActivityCandidate(): DeletedActivitiesStore.Candidate? {
+        if (stepType != STEP_TYPE_ACTIVITY) return null
+        val additionalData = poi?.additionalData ?: return null
+        return DeletedActivitiesStore.Candidate(additionalData.productId, additionalData.providerId)
+    }
+
+    /** Match keys of the host bookings ("booked_activity" segments) in [timeline]. */
+    private fun bookedMatchKeys(timeline: Timeline): Set<String> =
+        timeline.tripProfile?.segments.orEmpty()
+            .filter { it.segmentType == SegmentType.BOOKED_ACTIVITY }
+            .mapNotNull { ActivityIdFormat.matchKey(it.additionalData?.activityId) }
+            .toSet()
+
+    private fun showItemRemovedToast() {
+        val key = LanguageConst.ADD_PLAN_TOAST_ITEM_REMOVED
+        val message = getLanguageForKey(key)
+            .let { if (it.isBlank() || it == key) ITEM_REMOVED_FALLBACK else it }
+        showAlert(AlertType.SUCCESS, message)
     }
 
     /**
@@ -1692,9 +1956,8 @@ class ACTimelineVM @Inject constructor(
         var removedSomewhere = false
         tl.plans?.forEach { plan ->
             val current = plan.steps ?: return@forEach
-            val mutable = current as? MutableList<com.tripian.one.api.timeline.model.TimelineStep>
-                ?: current.toMutableList().also { plan.steps = it }
-            if (mutable.removeAll { it.id == stepId }) {
+            TimelineCacheEdits.withoutMatching(current) { it.id == stepId }?.let { updated ->
+                plan.steps = updated
                 removedSomewhere = true
             }
         }
@@ -1712,7 +1975,8 @@ class ACTimelineVM @Inject constructor(
      * Update step time
      * @param stepId The step ID to update
      * @param startTime New start time in HH:mm format
-     * @param endTime New end time in HH:mm format
+     * @param endTime New end time in HH:mm format; null keeps the step's known duration from the
+     * new start (clamped to 23:59 of the same day), or stores end = start when its duration is unknown
      */
     fun updateStepTime(
         stepId: Int,
@@ -1727,48 +1991,88 @@ class ACTimelineVM @Inject constructor(
     ) {
         if (startTime == null && endTime == null) return
 
-        val resolvedEndTime = endTime ?: startTime?.let { start -> stepEndTimeFor(stepId, start) }
-
         if (!useInlineLoader) {
             showBottomSheetLoader(LanguageConst.LOADING_TEXT_CHANGING_TIME, "Changing time")
         }
 
-        viewModelScope.launch {
-            var widenedSegment: WidenedSegment? = null
-            runCatching {
-                widenedSegment = widenSegmentToFitStep(stepId, startTime, resolvedEndTime)
-                updateStepTimeUseCase(
-                    UpdateStepTimeUseCase.Params(
-                        stepId = stepId,
-                        startTime = startTime,
-                        endTime = resolvedEndTime
-                    )
-                )
+        if (writesRunImmediately) {
+            val resolvedEndTime = endTime ?: startTime?.let { stepEndTimeFor(stepId, it) }
+            viewModelScope.launch {
+                performStepTimeUpdate(stepId, startTime, resolvedEndTime, useInlineLoader, onInlineResult)
             }
-                .onSuccess {
-                    analyticsStepById(stepId)?.let {
-                        logStepEvent(
-                            TRPAnalyticsEvent.STEP_TIME_CHANGED,
-                            it,
-                            mapOf(TRPAnalyticsParam.TIME to "$startTime-$resolvedEndTime")
-                        )
-                    }
-                    reloadTimelineAndFinishTimeChange(useInlineLoader) {
-                        val stepUpdated = applyLocalStepTimeUpdate(stepId, startTime, resolvedEndTime)
-                        val segmentWidened = widenedSegment?.let(::applyLocalSegmentRange) ?: false
-                        stepUpdated || segmentWidened
-                    }
-                    onInlineResult?.invoke(true)
-                }
-                .onFailure { t ->
-                    widenedSegment?.let { refetchTimelineAfterPartialTimeChange(it) }
-                    val errorModel = t.toErrorModel()
-                    if (!useInlineLoader) hideLottieLoading()
-                    _error.value = errorModel.errorDesc
-                    if (useInlineLoader) _changeTimeFinished.value = false
-                    onInlineResult?.invoke(false)
-                }
+            return
         }
+
+        launchGatedWrite(
+            onRefreshFailed = { error -> failTimeChange(useInlineLoader, onInlineResult, error) }
+        ) {
+            if (stepExists(stepId)) {
+                val resolvedEndTime = endTime ?: startTime?.let { stepEndTimeFor(stepId, it) }
+                performStepTimeUpdate(stepId, startTime, resolvedEndTime, useInlineLoader, onInlineResult)
+            } else {
+                dropTimeChange(useInlineLoader, onInlineResult)
+            }
+        }
+    }
+
+    /** Closes a waiting time change whose target disappeared during the sync, without an error. */
+    private fun dropTimeChange(useInlineLoader: Boolean, onInlineResult: ((success: Boolean) -> Unit)?) {
+        if (useInlineLoader) _changeTimeFinished.value = false else hideLottieLoading()
+        onInlineResult?.invoke(false)
+    }
+
+    /** Closes a time change that could not be sent and shows [error] to the user. */
+    private fun failTimeChange(
+        useInlineLoader: Boolean,
+        onInlineResult: ((success: Boolean) -> Unit)?,
+        error: Throwable
+    ) {
+        if (!useInlineLoader) hideLottieLoading()
+        _error.value = userErrorText(error)
+        if (useInlineLoader) _changeTimeFinished.value = false
+        onInlineResult?.invoke(false)
+    }
+
+    private suspend fun performStepTimeUpdate(
+        stepId: Int,
+        startTime: String?,
+        resolvedEndTime: String?,
+        useInlineLoader: Boolean,
+        onInlineResult: ((success: Boolean) -> Unit)?
+    ) {
+        var widenedSegment: WidenedSegment? = null
+        runCatching {
+            widenedSegment = widenSegmentToFitStep(stepId, startTime, resolvedEndTime)
+            updateStepTimeUseCase(
+                UpdateStepTimeUseCase.Params(
+                    stepId = stepId,
+                    startTime = startTime,
+                    endTime = resolvedEndTime
+                )
+            )
+        }
+            .onSuccess {
+                analyticsStepById(stepId)?.let {
+                    logStepEvent(
+                        TRPAnalyticsEvent.STEP_TIME_CHANGED,
+                        it,
+                        mapOf(TRPAnalyticsParam.TIME to "$startTime-$resolvedEndTime")
+                    )
+                }
+                reloadTimelineAndFinishTimeChange(useInlineLoader) {
+                    val stepUpdated = applyLocalStepTimeUpdate(stepId, startTime, resolvedEndTime)
+                    val segmentWidened = widenedSegment?.let(::applyLocalSegmentRange) ?: false
+                    stepUpdated || segmentWidened
+                }
+                onInlineResult?.invoke(true)
+            }
+            .onFailure {
+                widenedSegment?.let { refetchTimelineAfterPartialTimeChange(it) }
+                if (!useInlineLoader) hideLottieLoading()
+                _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(it))
+                if (useInlineLoader) _changeTimeFinished.value = false
+                onInlineResult?.invoke(false)
+            }
     }
 
     /** A segment whose window was widened on the backend to fit a moved step. */
@@ -1781,7 +2085,7 @@ class ACTimelineVM @Inject constructor(
     private suspend fun refetchTimelineAfterPartialTimeChange(widened: WidenedSegment) {
         clearRouteInfoCache()
         runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
-            .onSuccess { timeline -> processTimeline(timeline) }
+            .onSuccess { timeline -> processFetchedTimeline(timeline) }
             .onFailure { if (applyLocalSegmentRange(widened)) republishCurrentTimeline() }
     }
 
@@ -1800,7 +2104,8 @@ class ACTimelineVM @Inject constructor(
 
     /**
      * Widens the segment that owns [stepId] when the step's new window falls outside the
-     * segment's startDate..endDate, since the step endpoint rejects such a move. Booked and
+     * segment's startDate..endDate, since the step endpoint rejects such a move. A point
+     * segment holding only this step moves with a point step instead of widening. Booked and
      * reserved segments are left untouched so their booking times are never rewritten.
      * Throws when the segment update fails so the step update is never sent.
      *
@@ -1822,11 +2127,12 @@ class ACTimelineVM @Inject constructor(
             ?: return null
         val stepStartTime = startTime ?: SegmentTimeRangeAdjustment.timePartOf(step.startDateTimes) ?: return null
         val stepWindow = SegmentTimeRangeAdjustment.stepWindow(stepDate, stepStartTime, endTime) ?: return null
-        val widened = SegmentTimeRangeAdjustment.widenedRange(
+        val widened = SegmentTimeRangeAdjustment.fittedRange(
             segmentStart = segment.startDate,
             segmentEnd = segment.endDate,
             stepStart = stepWindow.startDate,
-            stepEnd = stepWindow.endDate
+            stepEnd = stepWindow.endDate,
+            segmentHoldsOnlyThisStep = plan.steps?.size == 1
         ) ?: return null
 
         val newStartTime = SegmentTimeRangeAdjustment.timePartOf(widened.startDate) ?: return null
@@ -1845,37 +2151,12 @@ class ACTimelineVM @Inject constructor(
         return WidenedSegment(segmentIndex, widened)
     }
 
-    /**
-     * End time for a step moved to [newStartTime], keeping the span it already had.
-     * The step endpoint rejects an update that carries no end time, and the caller
-     * only knows one when the activity reported a duration.
-     */
+    /** "HH:mm" end for [stepId] moved to [newStartTime] with no picked end; see [TimeSpanRule.endKeepingDuration]. */
     private fun stepEndTimeFor(stepId: Int, newStartTime: String): String {
         val step = _timeline.value?.plans
             ?.firstNotNullOfOrNull { plan -> plan.steps?.firstOrNull { it.id == stepId } }
-        val minutes = minutesBetween(step?.startDateTimes, step?.endDateTimes)
-            ?: DEFAULT_STEP_DURATION_MINUTES
-        return addMinutesToHourMinute(newStartTime, minutes)
-    }
-
-    private fun minutesBetween(start: String?, end: String?): Int? {
-        val startMinutes = hourMinuteToMinutes(start) ?: return null
-        val endMinutes = hourMinuteToMinutes(end) ?: return null
-        val diff = endMinutes - startMinutes
-        return diff.takeIf { it > 0 }
-    }
-
-    private fun hourMinuteToMinutes(dateTime: String?): Int? {
-        val time = dateTime?.substringAfter(' ', "")?.takeIf { it.length >= 5 } ?: return null
-        val hour = time.substring(0, 2).toIntOrNull() ?: return null
-        val minute = time.substring(3, 5).toIntOrNull() ?: return null
-        return hour * 60 + minute
-    }
-
-    private fun addMinutesToHourMinute(hourMinute: String, minutes: Int): String {
-        val base = hourMinuteToMinutes("d $hourMinute") ?: return hourMinute
-        val total = (base + minutes) % (24 * 60)
-        return String.format(Locale.US, "%02d:%02d", total / 60, total % 60)
+        val minutes = TimeSpanRule.knownMinutes(step?.startDateTimes, step?.endDateTimes)
+        return TimeSpanRule.endKeepingDuration(minutes, newStartTime)
     }
 
     private fun applyLocalStepTimeUpdate(
@@ -1887,12 +2168,30 @@ class ACTimelineVM @Inject constructor(
         tl.plans?.forEach { plan ->
             plan.steps?.firstOrNull { it.id == stepId }?.let { step ->
                 availabilityCheckManager.invalidatePricesFor(step.poi?.additionalData?.productId)
-                newStartTime?.let { step.startDateTimes = replaceHourMinute(step.startDateTimes, it) }
-                newEndTime?.let { step.endDateTimes = replaceHourMinute(step.endDateTimes, it) }
+                val window = localStepWindow(step, newStartTime, newEndTime)
+                if (window != null) {
+                    step.startDateTimes = window.startDate
+                    step.endDateTimes = window.endDate
+                } else {
+                    newStartTime?.let { step.startDateTimes = replaceHourMinute(step.startDateTimes, it) }
+                    newEndTime?.let { step.endDateTimes = replaceHourMinute(step.endDateTimes, it) }
+                }
                 return true
             }
         }
         return false
+    }
+
+    /** The step's new start and end placed on its start day, or null when there is no new end or the step's start cannot be parsed. */
+    private fun localStepWindow(
+        step: com.tripian.one.api.timeline.model.TimelineStep,
+        newStartTime: String?,
+        newEndTime: String?
+    ): SegmentTimeRange? {
+        if (newEndTime == null) return null
+        val date = SegmentTimeRangeAdjustment.datePartOf(step.startDateTimes) ?: return null
+        val startTime = newStartTime ?: SegmentTimeRangeAdjustment.timePartOf(step.startDateTimes) ?: return null
+        return SegmentTimeRangeAdjustment.stepWindow(date, startTime, newEndTime)
     }
 
     /**
@@ -1909,31 +2208,10 @@ class ACTimelineVM @Inject constructor(
     }
 
     /**
-     * Segment-level change time. Used for reserved_activity and flexible activities
-     * (booked activities don't expose change-time). Carries both the original
-     * segment payload and its index so the edit goes in-place via segmentIndex.
-     */
-    data class SegmentTimePickerRequest(
-        val segment: TimelineSegment,
-        val segmentIndex: Int
-    )
-
-    private val _showChangeTimePickerSegment = MutableLiveData<SegmentTimePickerRequest?>()
-    val showChangeTimePickerSegment: LiveData<SegmentTimePickerRequest?> =
-        _showChangeTimePickerSegment
-
-    fun showSegmentChangeTimePicker(segment: TimelineSegment, segmentIndex: Int) {
-        _showChangeTimePickerSegment.value = SegmentTimePickerRequest(segment, segmentIndex)
-    }
-
-    fun clearChangeTimePickerSegment() {
-        _showChangeTimePickerSegment.value = null
-    }
-
-    /**
      * Edit a top-level segment's start/end time. Times are "HH:mm". When [newDate]
      * ("yyyy-MM-dd") is provided the segment is moved to that day; otherwise the
-     * segment's existing date is preserved.
+     * segment's existing date is preserved. A null [endTime] stores the segment with
+     * end = start (unknown duration).
      */
     fun updateSegmentTime(
         segment: TimelineSegment,
@@ -1949,48 +2227,86 @@ class ACTimelineVM @Inject constructor(
         // See [updateStepTime]'s onInlineResult.
         onInlineResult: ((success: Boolean) -> Unit)? = null
     ) {
-        if (startTime == null || endTime == null) return
+        if (startTime == null) {
+            onInlineResult?.invoke(false)
+            return
+        }
 
         if (!useInlineLoader) {
             showBottomSheetLoader(LanguageConst.LOADING_TEXT_CHANGING_TIME, "Changing time")
         }
 
-        viewModelScope.launch {
-            runCatching {
-                updateSegmentTimeUseCase(
-                    UpdateSegmentTimeUseCase.Params(
-                        tripHash = _tripHash,
-                        segmentIndex = segmentIndex,
-                        original = segment,
-                        newStartTime = startTime,
-                        newEndTime = endTime,
-                        newDate = newDate,
-                        newPrice = newPrice
+        val change = SegmentTimeChange(startTime, endTime, newDate, newPrice, useInlineLoader, onInlineResult)
+        if (writesRunImmediately) {
+            viewModelScope.launch { performSegmentTimeUpdate(segment, segmentIndex, change) }
+            return
+        }
+
+        val key = TimelineSegmentKey.of(segment)
+        launchGatedWrite(
+            onRefreshFailed = { error -> failTimeChange(useInlineLoader, onInlineResult, error) }
+        ) {
+            val segments = _timeline.value?.tripProfile?.segments
+            val currentIndex = key.locateIn(segments)
+            val currentSegment = currentIndex?.let { segments?.getOrNull(it) }
+            if (currentIndex == null || currentSegment == null) {
+                dropTimeChange(useInlineLoader, onInlineResult)
+            } else {
+                performSegmentTimeUpdate(currentSegment, currentIndex, change)
+            }
+        }
+    }
+
+    /** The user's requested segment time change, carried unchanged while it waits for the sync. */
+    private class SegmentTimeChange(
+        val startTime: String,
+        val endTime: String?,
+        val newDate: String?,
+        val newPrice: Double?,
+        val useInlineLoader: Boolean,
+        val onInlineResult: ((success: Boolean) -> Unit)?
+    )
+
+    private suspend fun performSegmentTimeUpdate(
+        segment: TimelineSegment,
+        segmentIndex: Int,
+        change: SegmentTimeChange
+    ) {
+        runCatching {
+            updateSegmentTimeUseCase(
+                UpdateSegmentTimeUseCase.Params(
+                    tripHash = _tripHash,
+                    segmentIndex = segmentIndex,
+                    original = segment,
+                    newStartTime = change.startTime,
+                    newEndTime = change.endTime,
+                    newDate = change.newDate,
+                    newPrice = change.newPrice
+                )
+            )
+        }
+            .onSuccess {
+                logSegmentEvent(
+                    TRPAnalyticsEvent.STEP_TIME_CHANGED,
+                    segment,
+                    mapOf(
+                        TRPAnalyticsParam.TIME to listOfNotNull(change.startTime, change.endTime).joinToString("-"),
+                        TRPAnalyticsParam.DATE to change.newDate
                     )
                 )
-            }
-                .onSuccess {
-                    logSegmentEvent(
-                        TRPAnalyticsEvent.STEP_TIME_CHANGED,
-                        segment,
-                        mapOf(
-                            TRPAnalyticsParam.TIME to "$startTime-$endTime",
-                            TRPAnalyticsParam.DATE to newDate
-                        )
+                reloadTimelineAndFinishTimeChange(change.useInlineLoader) {
+                    applyLocalSegmentTimeUpdate(
+                        segmentIndex, change.startTime, change.endTime, change.newDate, change.newPrice
                     )
-                    reloadTimelineAndFinishTimeChange(useInlineLoader) {
-                        applyLocalSegmentTimeUpdate(segmentIndex, startTime, endTime, newDate, newPrice)
-                    }
-                    onInlineResult?.invoke(true)
                 }
-                .onFailure { t ->
-                    val errorModel = t.toErrorModel()
-                    if (!useInlineLoader) hideLottieLoading()
-                    _error.value = errorModel.errorDesc
-                    if (useInlineLoader) _changeTimeFinished.value = false
-                    onInlineResult?.invoke(false)
-                }
-        }
+                change.onInlineResult?.invoke(true)
+            }
+            .onFailure {
+                if (!change.useInlineLoader) hideLottieLoading()
+                _error.value = getLanguageForKey(ApiErrorMapper.userMessageKey(it))
+                if (change.useInlineLoader) _changeTimeFinished.value = false
+                change.onInlineResult?.invoke(false)
+            }
     }
 
     /**
@@ -2011,7 +2327,7 @@ class ACTimelineVM @Inject constructor(
     ) {
         clearRouteInfoCache()
         runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
-            .onSuccess { timeline -> processTimeline(timeline) }
+            .onSuccess { timeline -> processFetchedTimeline(timeline) }
             .onFailure {
                 if (applyLocalFallback()) republishCurrentTimeline()
             }
@@ -2022,7 +2338,7 @@ class ACTimelineVM @Inject constructor(
     private fun applyLocalSegmentTimeUpdate(
         segmentIndex: Int,
         newStartTime: String,
-        newEndTime: String,
+        newEndTime: String?,
         newDate: String? = null,
         newPrice: Double? = null
     ): Boolean {
@@ -2030,10 +2346,12 @@ class ACTimelineVM @Inject constructor(
         val segment = tl.tripProfile?.segments?.getOrNull(segmentIndex) ?: return false
         availabilityCheckManager.invalidatePricesFor(segment.additionalData?.activityId)
         segment.startDate = applyDateAndTime(segment.startDate, newDate, newStartTime)
-        segment.endDate = applyDateAndTime(segment.endDate, newDate, newEndTime)
+        segment.endDate = newEndTime?.let { applyDateAndTime(segment.endDate, newDate, it) }
+            ?: segment.startDate
         segment.additionalData?.let { add ->
             add.startDatetime = applyDateAndTime(add.startDatetime, newDate, newStartTime)
-            add.endDatetime = applyDateAndTime(add.endDatetime, newDate, newEndTime)
+            add.endDatetime = newEndTime?.let { applyDateAndTime(add.endDatetime, newDate, it) }
+                ?: add.startDatetime
             if (newPrice != null) add.price = newPrice
         }
         return true
@@ -2104,6 +2422,42 @@ class ACTimelineVM @Inject constructor(
 
     fun hideAddPlan() {
         _showAddPlanSheet.value = false
+    }
+
+    /** Screens that add plans through their own view models; the timeline gates their entry instead. */
+    enum class PlanEntry { ADD_PLAN, SAVED_PLANS }
+
+    private var planEntryPending = false
+
+    /**
+     * Asks to open a plan-add screen. While the background sync runs, the full-screen loader
+     * is shown and [openPlanEntry] fires once the sync has finished.
+     *
+     * @return true when the caller may open the screen right away.
+     */
+    fun requestPlanEntry(entry: PlanEntry): Boolean {
+        if (writesRunImmediately) return true
+        if (planEntryPending) return false
+
+        planEntryPending = true
+        showLottieLoading()
+        launchGatedWrite(
+            onRefreshFailed = { error ->
+                planEntryPending = false
+                hideLottieLoading()
+                _error.value = userErrorText(error)
+            }
+        ) {
+            planEntryPending = false
+            hideLottieLoading()
+            _openPlanEntry.value = entry
+        }
+        return false
+    }
+
+    /** Clears the one-shot [openPlanEntry] event. */
+    fun clearOpenPlanEntry() {
+        _openPlanEntry.value = null
     }
 
     fun onAddPlanComplete(data: AddPlanData) {
@@ -2556,8 +2910,7 @@ class ACTimelineVM @Inject constructor(
 
     /** Re-renders the day with the legs now cached, leaving the map selection state untouched. */
     private fun relayoutWithFlatRoutes() {
-        val items = buildDisplayItems() ?: return
-        _displayItems.value = items
+        val items = publishDisplayItems() ?: return
         publishFlatMapRoutes(items)
     }
 
@@ -2639,6 +2992,25 @@ class ACTimelineVM @Inject constructor(
     private fun cityOfSelectedDay(): City? {
         val days = _availableDays.value ?: return null
         val date = days.getOrNull(_selectedDayIndex.value ?: 0) ?: return null
+        return cityOfDay(date)
+    }
+
+    /**
+     * IANA timezone of the city [date] belongs to, falling back to the trip's first city;
+     * null when no city or zone is known, in which case callers use the device zone.
+     */
+    fun timeZoneIdForDay(date: Date): String? {
+        val city = cityOfDay(date) ?: _cities.value?.firstOrNull() ?: return null
+        return CityTimeZones.timezoneFor(city.id) ?: city.timezone
+    }
+
+    /** "yyyy-MM-dd" of every trip day mapped to its [timeZoneIdForDay]; days with no known zone are left out. */
+    fun timeZoneIdsByDay(): Map<String, String> =
+        _availableDays.value.orEmpty().mapNotNull { day ->
+            timeZoneIdForDay(day)?.let { day.toApiDateString() to it }
+        }.toMap()
+
+    private fun cityOfDay(date: Date): City? {
         val dateStr = date.toApiDateString()
 
         val destinationCityId = itinerary?.destinationItems
@@ -2753,9 +3125,9 @@ class ACTimelineVM @Inject constructor(
         return if (index < days.size) days[index] else null
     }
 
-    /** True when the currently-viewed day is in the past. */
+    /** True when the currently-viewed day is before the current day of its city's clock. */
     val isSelectedDayPast: Boolean
-        get() = getSelectedDate()?.isPastDay() == true
+        get() = getSelectedDate()?.let { CityTimeZones.isDayInPast(it, timeZoneIdForDay(it)) } == true
 
     fun getBookedActivities(): List<TimelineSegment> {
         return _timeline.value?.tripProfile?.segments
@@ -2926,61 +3298,99 @@ class ACTimelineVM @Inject constructor(
     }
 
     /**
-     * Initial-fetch sync orchestrator. Runs city resolution → parallel ops →
-     * sequential ops; once the pipeline settles, [finalizeInitialFetch] decides
-     * whether the server state was actually mutated. When tripItems and
-     * favourites are both empty, only the date range is realigned.
+     * Draws the first fetch and hides the full-screen loader, then runs the initial sync in
+     * the background with [syncGate] closed. The sync works on an unprocessed copy of the
+     * fetch's trip profile. The gate opens on every exit of the sync: success, a failed step, a failed
+     * re-fetch, or cancellation.
      */
-    private fun runInitialSyncThenFinalize(initialTimeline: Timeline) {
+    private fun runInitialSyncThenFinalize(fetchedTimeline: Timeline) {
         syncOperationsCompleted = true
+        syncGate.syncStarted()
+        val syncTimeline = syncInputOf(fetchedTimeline)
+        processTimeline(fetchedTimeline)
+        hideLottieLoading()
 
-        val tripItems = itinerary?.tripItems ?: emptyList()
-        val favouriteItems = itinerary?.favouriteItems ?: emptyList()
-
-        if (tripItems.isEmpty() && favouriteItems.isEmpty()) {
-            viewModelScope.launch {
-                runCatching {
-                    updateDateRangeUseCase(
-                        UpdateDateRangeUseCase.Params(_tripHash, itinerary!!, initialTimeline)
-                    )
-                }
-                    .onSuccess { result -> finalizeInitialFetch(initialTimeline, result.mutated) }
-                    .onFailure { finalizeInitialFetch(initialTimeline, false) }
-            }
-            return
-        }
-
-        val tracker = SyncMutationTracker()
-
-        // STEP 1: City resolution is a per-host policy. The default resolves
-        // cityIds from coordinates via the cities/resolve API; a host that
-        // already resolved them upstream builds the name→id map locally.
         viewModelScope.launch {
-            val itineraryData = itinerary
-            if (itineraryData != null) {
-                val cityMap = TRPCore.host.resolveActivityCityMap(
-                    itineraryData.tripItems ?: emptyList(),
-                    itineraryData.favouriteItems ?: emptyList(),
-                    cityNameToIdMap.toMap()
-                ) {
-                    resolveActivityCityIds(itineraryData, timelineActivityIds(initialTimeline))
-                    cityNameToIdMap.toMap()
-                }
-                cityNameToIdMap.putAll(cityMap)
+            try {
+                runInitialSync(syncTimeline, fetchedTimeline)
+            } finally {
+                syncGate.syncFinished()
             }
-            runParallelSyncForInitial(
-                initialTimeline,
-                itinerary?.tripItems ?: tripItems,
-                cityNameToIdMap.toMap(),
-                tracker
-            )
         }
     }
 
     /**
+     * Raw fetch for the sync steps with its own copy of the trip profile, the only part the
+     * sync reads, so processing for the screen never reaches the sync and the sync never
+     * mutates what is on screen. Falls back to [timeline] itself when the copy cannot be made.
+     */
+    private fun syncInputOf(timeline: Timeline): Timeline =
+        runCatching { timeline.withDetachedProfile() }.getOrElse {
+            Log.w(RECONCILE_LOG_TAG, "sync input copy failed; sync uses the displayed timeline")
+            timeline
+        }
+
+    /**
+     * Initial-fetch sync: city resolution → parallel ops → sequential ops; once the
+     * pipeline settles, [finalizeInitialFetch] decides whether the server state was
+     * actually mutated. When tripItems and favourites are both empty, only the date
+     * range is realigned. City resolution is a per-host policy: the default resolves
+     * cityIds from coordinates, a host that resolved them upstream builds the map locally.
+     *
+     * @param syncTimeline the raw fetch every sync step reads.
+     * @param shownTimeline the processed fetch on screen, used by the post-sync deletion
+     *   when nothing was mutated.
+     */
+    private suspend fun runInitialSync(syncTimeline: Timeline, shownTimeline: Timeline) {
+        val tripItems = itinerary?.tripItems ?: emptyList()
+        val favouriteItems = itinerary?.favouriteItems ?: emptyList()
+
+        if (tripItems.isEmpty() && favouriteItems.isEmpty()) {
+            val dateRange = syncStep {
+                updateDateRangeUseCase(
+                    UpdateDateRangeUseCase.Params(_tripHash, itinerary!!, syncTimeline)
+                )
+            }
+            finalizeInitialFetch(shownTimeline, dateRange?.mutated ?: false)
+            return
+        }
+
+        val itineraryData = itinerary
+        if (itineraryData != null) {
+            val cityMap = TRPCore.host.resolveActivityCityMap(
+                itineraryData.tripItems ?: emptyList(),
+                itineraryData.favouriteItems ?: emptyList(),
+                cityNameToIdMap.toMap()
+            ) {
+                resolveActivityCityIds(itineraryData, timelineActivityIds(syncTimeline))
+                cityNameToIdMap.toMap()
+            }
+            cityNameToIdMap.putAll(cityMap)
+        }
+
+        val tracker = SyncMutationTracker()
+        val cityMap = cityNameToIdMap.toMap()
+        val transitions = runParallelSyncForInitial(
+            syncTimeline,
+            itinerary?.tripItems ?: tripItems,
+            tracker
+        )
+        tracker.transitions = !transitions.isNullOrEmpty()
+        runSequentialSyncForInitial(transitions, cityMap)
+        finalizeInitialFetch(shownTimeline, tracker.anyMutated)
+    }
+
+    /** Runs one sync step; a failure yields null while cancellation still propagates. */
+    private suspend inline fun <T> syncStep(block: () -> T): T? {
+        val result = runCatching { block() }
+        currentCoroutineContext().ensureActive()
+        return result.getOrNull()
+    }
+
+    /**
      * Fills in the cityId of the host's booked/favourite activities and stores the
-     * result back on [itinerary]. Runs while the loader is still up — a city that
-     * lands after the days are drawn would pop a new activity onto the user's screen.
+     * result back on [itinerary]. Runs in the background sync, after the first fetch
+     * is already on screen.
      *
      * @param knownActivityIds activities the timeline already holds; they keep the
      *   city their segment was created with instead of being looked up again.
@@ -3021,138 +3431,95 @@ class ACTimelineVM @Inject constructor(
             .orEmpty()
 
     /**
-     * STEP 2: 3 parallel ops — transition detection, AddMissing, UpdateDateRange.
-     * Each reports its own mutation verdict into [tracker]; once all three
-     * resolve, STEP 3 (sequential) takes over. The AddMissing verdict is
-     * precomputed here because the use case doesn't expose it.
+     * STEP 2: 4 parallel ops — transition detection, AddMissing, booked-time sync and
+     * UpdateDateRange. Each reports its own mutation verdict into [tracker]. The AddMissing
+     * verdict is precomputed here because the use case doesn't expose it.
+     *
+     * @return the detected reserved→booked transitions, null when detection failed.
      */
-    private fun runParallelSyncForInitial(
+    private suspend fun runParallelSyncForInitial(
         initialTimeline: Timeline,
         tripItems: List<com.tripian.trpcore.domain.model.itinerary.SegmentActivityItem>,
-        cityMap: Map<String, Int>,
         tracker: SyncMutationTracker
-    ) {
+    ): List<TransitionInfo>? {
         var detectedTransitions: List<TransitionInfo>? = null
-        var completed = 0
-
-        val onParallelComplete = {
-            completed++
-            if (completed == 4) {
-                tracker.transitions = !detectedTransitions.isNullOrEmpty()
-                runSequentialSyncForInitial(initialTimeline, detectedTransitions, cityMap, tracker)
-            }
-        }
 
         tracker.addMissing = BookedActivityPairing
             .plan(tripItems, initialTimeline.tripProfile?.segments)
-            .missingItems
+            .addableItems
             .isNotEmpty()
 
-        viewModelScope.launch {
-            runCatching {
-                detectReservedToBookedTransitionUseCase(
-                    DetectReservedToBookedTransitionUseCase.Params(initialTimeline, tripItems)
-                )
-            }
-                .onSuccess { transitions ->
-                    detectedTransitions = transitions
-                    onParallelComplete()
-                }
-                .onFailure { onParallelComplete() }
-        }
-
-        viewModelScope.launch {
-            runCatching {
-                addMissingBookedActivitiesUseCase(
-                    AddMissingBookedActivitiesUseCase.Params(_tripHash, itinerary!!, initialTimeline)
-                )
-            }
-                .onSuccess { onParallelComplete() }
-                .onFailure { onParallelComplete() }
-        }
-
-        viewModelScope.launch {
-            runCatching {
-                syncBookedActivityTimesUseCase(
-                    SyncBookedActivityTimesUseCase.Params(_tripHash, itinerary!!, initialTimeline)
-                )
-            }
-                .onSuccess { result ->
-                    tracker.bookedTimes = result.mutated
-                    onParallelComplete()
-                }
-                .onFailure { onParallelComplete() }
-        }
-
-        viewModelScope.launch {
-            runCatching {
-                updateDateRangeUseCase(
-                    UpdateDateRangeUseCase.Params(_tripHash, itinerary!!, initialTimeline)
-                )
-            }
-                .onSuccess { result ->
-                    tracker.dateRange = result.mutated
-                    onParallelComplete()
-                }
-                .onFailure { onParallelComplete() }
-        }
-    }
-
-    /**
-     * STEP 3: Sequential ops — sync reserved→booked transitions if any.
-     * Either way, finalize once this resolves.
-     */
-    private fun runSequentialSyncForInitial(
-        initialTimeline: Timeline,
-        transitions: List<TransitionInfo>?,
-        cityMap: Map<String, Int>,
-        tracker: SyncMutationTracker
-    ) {
-        if (!transitions.isNullOrEmpty()) {
-            viewModelScope.launch {
-                runCatching {
-                    syncReservedToBookedUseCase(
-                        SyncReservedToBookedUseCase.Params(
-                            tripHash = _tripHash,
-                            transitions = transitions,
-                            cityNameToIdMap = cityMap,
-                            itinerary = itinerary!!
-                        )
+        coroutineScope {
+            launch {
+                detectedTransitions = syncStep {
+                    detectReservedToBookedTransitionUseCase(
+                        DetectReservedToBookedTransitionUseCase.Params(initialTimeline, tripItems)
                     )
                 }
-                    .onSuccess { finalizeInitialFetch(initialTimeline, tracker.anyMutated) }
-                    .onFailure { finalizeInitialFetch(initialTimeline, tracker.anyMutated) }
             }
-        } else {
-            finalizeInitialFetch(initialTimeline, tracker.anyMutated)
+
+            launch {
+                syncStep {
+                    addMissingBookedActivitiesUseCase(
+                        AddMissingBookedActivitiesUseCase.Params(_tripHash, itinerary!!, initialTimeline)
+                    )
+                }
+            }
+
+            launch {
+                syncStep {
+                    syncBookedActivityTimesUseCase(
+                        SyncBookedActivityTimesUseCase.Params(_tripHash, itinerary!!, initialTimeline)
+                    )
+                }?.let { result -> tracker.bookedTimes = result.mutated }
+            }
+
+            launch {
+                syncStep {
+                    updateDateRangeUseCase(
+                        UpdateDateRangeUseCase.Params(_tripHash, itinerary!!, initialTimeline)
+                    )
+                }?.let { result -> tracker.dateRange = result.mutated }
+            }
+        }
+        return detectedTransitions
+    }
+
+    /** STEP 3: Sequential ops — sync reserved→booked transitions if any. */
+    private suspend fun runSequentialSyncForInitial(
+        transitions: List<TransitionInfo>?,
+        cityMap: Map<String, Int>
+    ) {
+        if (transitions.isNullOrEmpty()) return
+        syncStep {
+            syncReservedToBookedUseCase(
+                SyncReservedToBookedUseCase.Params(
+                    tripHash = _tripHash,
+                    transitions = transitions,
+                    cityNameToIdMap = cityMap,
+                    itinerary = itinerary!!
+                )
+            )
         }
     }
 
     /**
-     * Closes the initial-fetch flow. If sync ran any mutations the in-memory
-     * `initialTimeline` snapshot is stale, so re-fetch and render the new
-     * state. If nothing changed, render the initial snapshot directly.
+     * Closes the initial sync. The first fetch is already on screen; when sync mutated the
+     * server the timeline is re-fetched silently and redrawn in place. A failed re-fetch
+     * keeps what is shown and skips the background deletion.
      */
-    private fun finalizeInitialFetch(initialTimeline: Timeline, anyMutated: Boolean) {
+    private suspend fun finalizeInitialFetch(initialTimeline: Timeline, anyMutated: Boolean) {
         if (!anyMutated) {
-            processTimeline(initialTimeline)
-            hideLottieLoading()
-            schedulePostSyncDeletion(initialTimeline)
+            runPostSyncDeletion(initialTimeline)
             return
         }
 
-        viewModelScope.launch {
-            runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
-                .onSuccess { freshTimeline ->
-                    processTimeline(freshTimeline)
-                    hideLottieLoading()
-                    schedulePostSyncDeletion(freshTimeline)
-                }
-                .onFailure {
-                    processTimeline(initialTimeline)
-                    hideLottieLoading()
-                }
-        }
+        timelineStale = true
+        val freshTimeline = syncStep {
+            fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash))
+        } ?: return
+        applySilentRefresh(freshTimeline)
+        runPostSyncDeletion(freshTimeline)
     }
 
     /**
@@ -3162,7 +3529,7 @@ class ACTimelineVM @Inject constructor(
      * [pendingDeletionSegmentIndices], then deleted in one descending pass. A
      * silent fetch reconciles local state with the server and clears the hidden set.
      */
-    private fun schedulePostSyncDeletion(timeline: Timeline) {
+    private suspend fun runPostSyncDeletion(timeline: Timeline) {
         val itineraryData = itinerary ?: return
         val indices = computeBackgroundDeletionIndices(timeline, itineraryData)
         if (indices.isEmpty()) return
@@ -3170,15 +3537,13 @@ class ACTimelineVM @Inject constructor(
         pendingDeletionSegmentIndices = indices
         updateDisplayItems()
 
-        viewModelScope.launch {
-            runCatching {
-                removeObsoleteSegmentsUseCase(
-                    RemoveObsoleteSegmentsUseCase.Params(_tripHash, indices)
-                )
-            }
-                .onSuccess { silentRefreshAfterBackgroundDeletion() }
-                .onFailure { silentRefreshAfterBackgroundDeletion() }
+        timelineStale = true
+        syncStep {
+            removeObsoleteSegmentsUseCase(
+                RemoveObsoleteSegmentsUseCase.Params(_tripHash, indices)
+            )
         }
+        silentRefreshAfterBackgroundDeletion()
     }
 
     /**
@@ -3186,15 +3551,11 @@ class ACTimelineVM @Inject constructor(
      * On failure the hidden set is kept so the UI doesn't snap items back; the
      * next successful refresh reconciles.
      */
-    private fun silentRefreshAfterBackgroundDeletion() {
-        viewModelScope.launch {
-            runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash)) }
-                .onSuccess { fresh ->
-                    pendingDeletionSegmentIndices = emptySet()
-                    processTimeline(fresh)
-                }
-                .onFailure { }
-        }
+    private suspend fun silentRefreshAfterBackgroundDeletion() {
+        val fresh = syncStep {
+            fetchTimelineUseCase(FetchTimelineUseCase.Params(_tripHash))
+        } ?: return
+        applySilentRefresh(fresh)
     }
 
     /**
@@ -3208,6 +3569,9 @@ class ACTimelineVM @Inject constructor(
         val selection = ObsoleteSegmentSelector.select(timeline.tripProfile?.segments, itineraryData)
         if (selection.hostIdGuardTripped) {
             Log.d(RECONCILE_LOG_TAG, "notInHostReservations skipped: host trip items missing or without activity id")
+        }
+        if (selection.cityGuardTripped) {
+            Log.d(RECONCILE_LOG_TAG, "cityRemoved skipped: product lookup failed for a trip item")
         }
         selection.reasons.forEach { (index, reason) ->
             Log.d(RECONCILE_LOG_TAG, "remove index=$index reason=${reason.logTag}")
@@ -3225,10 +3589,9 @@ class ACTimelineVM @Inject constructor(
     companion object {
         const val ARG_TRIP_HASH = "tripHash"
         private const val NO_RECOMMENDATIONS_FALLBACK = "No recommendations found for this area"
+        private const val ITEM_REMOVED_FALLBACK = "Removed from your plan"
+        private const val STEP_TYPE_ACTIVITY = "activity"
         private const val RECONCILE_LOG_TAG = "TRPReconcile"
-
-        /** Span applied to a moved step whose own start/end can't be read. */
-        private const val DEFAULT_STEP_DURATION_MINUTES = 60
 
         /** Segment types whose time window may be widened to fit a moved step. */
         private val WIDENABLE_SEGMENT_TYPES = setOf(

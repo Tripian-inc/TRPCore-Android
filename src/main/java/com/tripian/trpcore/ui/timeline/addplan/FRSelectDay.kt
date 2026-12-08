@@ -83,6 +83,7 @@ class FRSelectDay : Fragment() {
             sharedVM.selectDay(position)
         }.apply {
             disablePastDays = true
+            dayTimeZoneResolver = sharedVM::timeZoneIdForDay
         }
         binding.rvDays.apply {
             layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
@@ -205,8 +206,8 @@ class FRSelectDay : Fragment() {
         binding.cardSmartRecommendations.isSelected = smartSelected
         binding.cardAddManually.isSelected = manualSelected
 
-        updateCardSelection(binding.cardSmartRecommendations, smartSelected)
-        updateCardSelection(binding.cardAddManually, manualSelected)
+        updateCardSelection(binding.cardSmartRecommendations, binding.ivSmartSelectedCheck, smartSelected)
+        updateCardSelection(binding.cardAddManually, binding.ivManualSelectedCheck, manualSelected)
 
         val manualVisibility = if (manualSelected) View.VISIBLE else View.GONE
         binding.llManualCategories.visibility = manualVisibility
@@ -237,19 +238,27 @@ class FRSelectDay : Fragment() {
             null -> {}
         }
 
-        updateCardSelection(binding.cardManualActivities, category == ManualCategory.ACTIVITIES)
-        updateCardSelection(binding.cardManualPlaces, category == ManualCategory.PLACES_OF_INTEREST)
-        updateCardSelection(binding.cardManualEatDrink, category == ManualCategory.EAT_AND_DRINK)
+        updateCardSelection(binding.cardManualActivities, binding.ivCatActivitiesCheck, category == ManualCategory.ACTIVITIES)
+        updateCardSelection(binding.cardManualPlaces, binding.ivCatPlacesCheck, category == ManualCategory.PLACES_OF_INTEREST)
+        updateCardSelection(binding.cardManualEatDrink, binding.ivCatEatDrinkCheck, category == ManualCategory.EAT_AND_DRINK)
     }
 
-    private fun updateCardSelection(card: com.google.android.material.card.MaterialCardView, selected: Boolean) {
+    private fun updateCardSelection(
+        card: com.google.android.material.card.MaterialCardView,
+        checkIcon: View,
+        selected: Boolean
+    ) {
+        val context = requireContext()
         if (selected) {
-            card.strokeColor = requireContext().getColor(com.tripian.trpcore.R.color.trp_text_primary)
+            card.strokeColor = context.getColor(com.tripian.trpcore.R.color.trp_addplan_category_selected_border)
             card.strokeWidth = 2
+            card.setCardBackgroundColor(context.getColor(com.tripian.trpcore.R.color.trp_addplan_category_selected_bg))
         } else {
-            card.strokeColor = requireContext().getColor(com.tripian.trpcore.R.color.trp_lineWeak)
+            card.strokeColor = context.getColor(com.tripian.trpcore.R.color.trp_lineWeak)
             card.strokeWidth = 1
+            card.setCardBackgroundColor(context.getColor(android.R.color.white))
         }
+        checkIcon.visibility = if (selected) View.VISIBLE else View.GONE
     }
 
     override fun onDestroyView() {

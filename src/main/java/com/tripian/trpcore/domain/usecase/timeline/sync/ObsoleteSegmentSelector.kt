@@ -16,7 +16,9 @@ import com.tripian.trpcore.util.ActivityIdFormat
  * unresolved, and a booked segment carrying no activityId. When the host sends no
  * trip items or any of them lacks an activity id, the booked-activity reason is
  * skipped entirely so a partial payload cannot delete booked cards it still holds. A reserved activity the user added
- * inside the SDK is never removed for not being in the host reservations.
+ * inside the SDK is never removed for not being in the host reservations. When a trip
+ * item's product lookup failed this open, the city reason is skipped entirely because
+ * the destination set may be missing that item's real city.
  */
 object ObsoleteSegmentSelector {
 
@@ -26,8 +28,14 @@ object ObsoleteSegmentSelector {
      * @param reasons segment index to the first reason that selected it.
      * @param hostIdGuardTripped true when the host sent no trip items or one without an
      *   activity id, and the booked-activity reason was skipped.
+     * @param cityGuardTripped true when a trip item's product lookup failed this open, and
+     *   the city reason was skipped.
      */
-    data class Selection(val reasons: Map<Int, Reason>, val hostIdGuardTripped: Boolean) {
+    data class Selection(
+        val reasons: Map<Int, Reason>,
+        val hostIdGuardTripped: Boolean,
+        val cityGuardTripped: Boolean = false
+    ) {
         val indices: Set<Int>
             get() = reasons.keys
     }
@@ -44,6 +52,7 @@ object ObsoleteSegmentSelector {
                 .forEach { reasons.putIfAbsent(it, Reason.NOT_IN_HOST_RESERVATIONS) }
         }
 
+        val cityGuardTripped = itinerary.hasUnresolvedProductLookups
         val currentCityIds = itinerary.destinationItems
             .mapNotNull { it.cityId }
             .filter { it > 0 }
@@ -56,7 +65,7 @@ object ObsoleteSegmentSelector {
             if (segment.title == "TimelineDate" && !segment.available) return@forEachIndexed
 
             val cityId = segment.cityId
-            if (currentCityIds.isNotEmpty() && cityId != null && cityId > 0 && cityId !in currentCityIds) {
+            if (!cityGuardTripped && currentCityIds.isNotEmpty() && cityId != null && cityId > 0 && cityId !in currentCityIds) {
                 reasons[index] = Reason.CITY_REMOVED
                 return@forEachIndexed
             }
@@ -68,7 +77,7 @@ object ObsoleteSegmentSelector {
                 }
             }
         }
-        return Selection(reasons, hostIdGuardTripped)
+        return Selection(reasons, hostIdGuardTripped, cityGuardTripped)
     }
 
     private fun calendarDay(datetime: String?): String? =

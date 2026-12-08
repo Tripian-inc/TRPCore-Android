@@ -9,6 +9,7 @@ import com.tripian.trpcore.domain.model.timeline.TimelineDisplayItem
 import com.tripian.trpcore.domain.model.timeline.toDate
 import com.tripian.trpcore.util.FormatUtils
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TimeSpanRule
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -73,8 +74,8 @@ class ReservedActivityVH(
 
         val startTime = item.startDateTime?.toDate()
         val endTime = item.endDateTime?.toDate()
-        if (startTime != null && endTime != null) {
-            val timeText = "${timeFormat.format(startTime)} - ${timeFormat.format(endTime)}"
+        if (startTime != null) {
+            val timeText = TimeSpanRule.label(startTime, endTime, timeFormat)
             binding.tvTime.text = when {
                 item.isAvailabilityExpired -> {
                     val label = getLanguage(LanguageConst.TIMELINE_LABEL_NOT_AVAILABLE)
@@ -92,9 +93,6 @@ class ReservedActivityVH(
                 }
                 else -> timeText
             }
-            binding.tvTime.visibility = View.VISIBLE
-        } else if (startTime != null) {
-            binding.tvTime.text = timeFormat.format(startTime)
             binding.tvTime.visibility = View.VISIBLE
         } else {
             binding.tvTime.visibility = View.GONE
@@ -121,7 +119,8 @@ class ReservedActivityVH(
         }
 
         val duration = item.duration
-        if (duration != null && duration > 0) {
+        val isUnknownDuration = startTime != null && TimeSpanRule.isUnknownDuration(startTime, endTime)
+        if (duration != null && duration > 0 && !isUnknownDuration) {
             binding.tvDuration.text = FormatUtils.formatDuration(duration)
             binding.tvDuration.visibility = View.VISIBLE
         } else {

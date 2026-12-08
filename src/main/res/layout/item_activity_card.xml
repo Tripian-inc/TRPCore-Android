@@ -47,7 +47,7 @@
         android:layout_marginEnd="@dimen/_6sdp"
         android:ellipsize="end"
         android:fontFamily="@font/semibold"
-        android:maxLines="2"
+        android:maxLines="3"
         android:textColor="@color/trp_activity_title"
         android:textSize="16sp"
         app:layout_constraintEnd_toStartOf="@id/btnAdd"
@@ -147,6 +147,30 @@
         app:layout_constraintStart_toStartOf="@+id/tvTitle"
         app:layout_constraintTop_toBottomOf="@id/llDurationRow"
         tools:text="Free cancellation"
+        tools:visibility="visible" />
+
+    <!-- Added Badge - shown when the activity is planned on any day -->
+    <TextView
+        android:id="@+id/tvAddedBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="@dimen/_4sdp"
+        android:layout_marginEnd="@dimen/_6sdp"
+        android:background="@drawable/trp_bg_confirmed_badge"
+        android:ellipsize="end"
+        android:fontFamily="@font/medium"
+        android:maxLines="1"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="4dp"
+        android:textColor="@color/trp_confirmed_badge_text"
+        android:textSize="12sp"
+        android:visibility="gone"
+        app:layout_constrainedWidth="true"
+        app:layout_constraintEnd_toStartOf="@id/llPriceRow"
+        app:layout_constraintHorizontal_bias="0"
+        app:layout_constraintStart_toStartOf="@+id/tvTitle"
+        app:layout_constraintTop_toBottomOf="@id/tvFreeCancellation"
+        tools:text="Added"
         tools:visibility="visible" />
 
     <!-- Price Row - Bottom Right -->

@@ -1,8 +1,6 @@
 package com.tripian.trpcore.ui.timeline.adapter
 
-import android.graphics.drawable.GradientDrawable
 import android.view.View
-import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tripian.one.api.timeline.model.TimelineStep
@@ -96,7 +94,7 @@ class RecommendationsVH(
                 binding.startingPointContainer.visibility = View.VISIBLE
 
                 binding.startingPointContainer.post {
-                    updateStartingPointBackground()
+                    StartingPointPill.applyTo(binding.startingPointContainer)
                 }
             } else {
                 binding.startingPointContainer.visibility = View.GONE
@@ -180,28 +178,6 @@ class RecommendationsVH(
             existing.onChangeTimeClick = currentChangeTimeClickListener
             existing.onDeleteClick = currentDeleteClickListener
             existing.onReservationClick = currentReservationClickListener
-        }
-    }
-
-    /**
-     * Updates starting point container background with dynamic corner radius.
-     * Corner radius is set to half of the container height for pill shape.
-     */
-    private fun updateStartingPointBackground() {
-        val container = binding.startingPointContainer
-        val height = container.height
-        if (height > 0) {
-            val cornerRadius = height / 2f
-            val strokeWidth = (1 * container.context.resources.displayMetrics.density).toInt()
-            val strokeColor = ContextCompat.getColor(container.context, R.color.trp_lineWeak)
-
-            val drawable = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setCornerRadius(cornerRadius)
-                setStroke(strokeWidth, strokeColor)
-                setColor(android.graphics.Color.TRANSPARENT)
-            }
-            container.background = drawable
         }
     }
 

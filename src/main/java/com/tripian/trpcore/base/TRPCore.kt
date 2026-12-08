@@ -26,6 +26,7 @@ import com.tripian.trpcore.ui.splash.ACSplash
 import com.tripian.trpcore.ui.timeline.ACTimeline
 import com.tripian.trpcore.util.CurrencyUtil
 import com.tripian.trpcore.util.Preferences
+import com.tripian.trpcore.util.TRPPerf
 import dagger.android.AndroidInjector
 import dagger.android.DispatchingAndroidInjector
 import kotlinx.coroutines.CoroutineScope
@@ -158,6 +159,7 @@ class TRPCore {
             language: String = "en",
             currency: String = "EUR"
         ) {
+            TRPPerf.start()
             val intent = Intent(context, ACSplash::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 putExtra("reservations", reservations)
@@ -550,7 +552,23 @@ class TRPCore {
         tripHash: String,
         uniqueId: String? = null
     ) {
-        val intent = ACTimeline.newIntent(context, tripHash, uniqueId)
+        startTimeline(context, tripHash, uniqueId, appLanguage = null, appCurrency = null)
+    }
+
+    /**
+     * Starts the Timeline screen with a trip hash and the host's language and currency.
+     *
+     * @param appLanguage Language code to apply; null or empty keeps the SDK's current language.
+     * @param appCurrency Currency code to apply; null or empty keeps the SDK's current currency.
+     */
+    fun startTimeline(
+        context: Context,
+        tripHash: String,
+        uniqueId: String?,
+        appLanguage: String?,
+        appCurrency: String?
+    ) {
+        val intent = ACTimeline.newIntent(context, tripHash, uniqueId, appLanguage, appCurrency)
         if (context !is Activity) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -587,6 +605,7 @@ class TRPCore {
         val effectiveUniqueId = uniqueId ?: itinerary.uniqueId
         val effectiveTripHash = tripHash ?: itinerary.tripianHash
 
+        if (context !is ACSplash) TRPPerf.start()
         applyLanguageAndPrefetchCities(appLanguage)
 
         val intent = Intent(context, ACTimeline::class.java).apply {
@@ -616,10 +635,31 @@ class TRPCore {
      */
     private fun applyLanguageAndPrefetchCities(appLanguage: String) {
         if (appLanguage.isNotEmpty()) {
-            appConfig.appLanguage = appLanguage
-            trpRest.setLanguage(appLanguage)
+            applyRequestLanguage(appLanguage)
             miscRepository.changeLanguage(appLanguage)
         }
+        prefetchCitiesInBackground()
+    }
+
+    private fun applyRequestLanguage(appLanguage: String) {
+        appConfig.appLanguage = appLanguage
+        trpRest.setLanguage(appLanguage)
+    }
+
+    /**
+     * Prepares a host-started SDK opening before the splash requests anything: applies
+     * [appLanguage] as the API request language (translations are switched by the splash itself)
+     * and starts the shared city-list request that the splash and the timeline then reuse.
+     *
+     * @param newOpening false when the splash is only being recreated within the same opening.
+     */
+    internal fun prepareSplashOpening(appLanguage: String?, newOpening: Boolean) {
+        if (newOpening) tripRepository.startNewCityListSession()
+        appLanguage?.takeIf { it.isNotEmpty() }?.let { applyRequestLanguage(it) }
+        prefetchCitiesInBackground()
+    }
+
+    private fun prefetchCitiesInBackground() {
         initScope.launch {
             try {
                 tripRepository.prefetchCitiesAsync()
@@ -671,7 +711,7 @@ class TRPCore {
     fun fetchCities(onComplete: (List<com.tripian.one.api.cities.model.City>) -> Unit) {
         initScope.launch {
             try {
-                tripRepository.prefetchCitiesAsync()
+                tripRepository.refreshCitiesAsync()
             } catch (_: Throwable) {
             }
             kotlinx.coroutines.withContext(Dispatchers.Main) {

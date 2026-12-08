@@ -9,6 +9,8 @@ import com.tripian.trpcore.domain.model.itinerary.SegmentFavoriteItem
 import com.tripian.trpcore.domain.model.timeline.toApiDateString
 import com.tripian.trpcore.repository.TimelineRepository
 import com.tripian.trpcore.repository.base.ResponseModelBase
+import com.tripian.trpcore.util.CityTimeZones
+import com.tripian.trpcore.util.TimeSpanRule
 import com.tripian.trpcore.util.extensions.resolveFlexibleWindow
 import com.tripian.trpcore.util.extensions.toAdditionalDataIso
 import java.util.Date
@@ -22,7 +24,8 @@ import javax.inject.Inject
  * [resolveFlexibleWindow] keeps the window ahead of "now" (backend rejects a
  * 00:00 start) and duration -1.0 marks the segment flexible. `cancellation` is
  * left null so the cell renders the localized free-cancellation text instead of
- * the favorite's untranslated label.
+ * the favorite's untranslated label. A timed activity of unknown duration is sent
+ * with end = start.
  */
 class CreateReservedActivityFromFavoriteUseCase @Inject constructor(
     private val repository: TimelineRepository
@@ -43,7 +46,6 @@ class CreateReservedActivityFromFavoriteUseCase @Inject constructor(
     companion object {
         const val SEGMENT_TYPE_RESERVED_ACTIVITY = "reserved_activity"
         const val DEFAULT_START_TIME = "10:00"
-        const val DEFAULT_DURATION_MINUTES = 120
     }
 
     override suspend fun execute(params: Params): ResponseModelBase {
@@ -54,17 +56,18 @@ class CreateReservedActivityFromFavoriteUseCase @Inject constructor(
         val endDatetime: String
         val effectiveDuration: Double?
         if (p.isFlexible) {
-            val (start, end) = resolveFlexibleWindow(dateStr)
+            val zone = CityTimeZones.timezoneFor(p.resolvedCityId ?: p.favorite.cityId)
+            val (start, end) = resolveFlexibleWindow(dateStr, zone)
             startTimeStr = start
             endDatetime = "$dateStr $end"
             effectiveDuration = -1.0
         } else {
             startTimeStr = p.startTime ?: DEFAULT_START_TIME
-            endDatetime = if (!p.endTime.isNullOrEmpty()) {
-                "$dateStr ${p.endTime}"
-            } else {
-                calculateEndTime(dateStr, startTimeStr, p.favorite.duration)
-            }
+            val pickedEnd = p.endTime?.takeIf { it.isNotEmpty() }?.let { "$dateStr $it" }
+            endDatetime = TimeSpanRule.endOrStart(
+                "$dateStr $startTimeStr",
+                pickedEnd ?: calculateEndTime(dateStr, startTimeStr, p.favorite.duration)
+            )
             effectiveDuration = p.favorite.duration
         }
 
@@ -116,20 +119,10 @@ class CreateReservedActivityFromFavoriteUseCase @Inject constructor(
         return ResponseModelBase().apply { status = 200 }
     }
 
-    private fun calculateEndTime(date: String, startTime: String, duration: Double?): String {
-        val durationMinutes = duration?.toInt() ?: DEFAULT_DURATION_MINUTES
-        try {
-            val timeParts = startTime.split(":")
-            val startHour = timeParts[0].toInt()
-            val startMinute = timeParts[1].toInt()
-
-            val totalMinutes = startHour * 60 + startMinute + durationMinutes
-            val endHour = (totalMinutes / 60) % 24
-            val endMinute = totalMinutes % 60
-
-            return "$date ${endHour.toString().padStart(2, '0')}:${endMinute.toString().padStart(2, '0')}"
-        } catch (e: Exception) {
-            return "$date 12:00"
-        }
-    }
+    /**
+     * "yyyy-MM-dd HH:mm" end on [date] for a known [duration] in minutes, clamped to 23:59 by
+     * [ReservedActivityDuration.endTime]; null when the duration is unknown.
+     */
+    private fun calculateEndTime(date: String, startTime: String, duration: Double?): String? =
+        ReservedActivityDuration.endTime(startTime, duration)?.let { "$date $it" }
 }

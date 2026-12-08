@@ -50,6 +50,32 @@ internal object SegmentTimeRangeAdjustment {
     }
 
     /**
+     * The window the segment needs so the step fits in it. A point segment (no end, or end = start)
+     * holding only this step follows a point step to its new time, so the segment stays a point;
+     * otherwise this is [widenedRange]. Null when nothing has to change or an input is unparseable.
+     */
+    fun fittedRange(
+        segmentStart: String?,
+        segmentEnd: String?,
+        stepStart: String,
+        stepEnd: String,
+        segmentHoldsOnlyThisStep: Boolean
+    ): SegmentTimeRange? {
+        val currentStart = segmentStart ?: return null
+        val currentStartKey = sortKey(currentStart) ?: return null
+        val currentEndKey = segmentEnd?.let(::sortKey) ?: currentStartKey
+        val stepStartKey = sortKey(stepStart) ?: return null
+        val stepEndKey = sortKey(stepEnd) ?: return null
+        val movesAsPoint = segmentHoldsOnlyThisStep &&
+            currentStartKey == currentEndKey &&
+            stepStartKey == stepEndKey
+        if (!movesAsPoint) return widenedRange(segmentStart, segmentEnd, stepStart, stepEnd)
+        if (stepStartKey == currentStartKey && segmentEnd != null) return null
+        val point = formatLike(currentStart, stepStartKey)
+        return SegmentTimeRange(startDate = point, endDate = point)
+    }
+
+    /**
      * Builds a step's window on [date] (`yyyy-MM-dd`) from picker times (`HH:mm[:ss]`).
      * A null [endTime] collapses the window to [startTime]; an [endTime] earlier than
      * [startTime] is placed on the following day. Returns null on unparseable input.

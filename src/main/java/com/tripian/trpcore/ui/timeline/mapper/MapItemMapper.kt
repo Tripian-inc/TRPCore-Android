@@ -282,12 +282,14 @@ class MapItemMapper @Inject constructor() {
                             order = nextPosition(),
                             title = data?.title ?: item.segment.title ?: "",
                             imageUrl = data?.imageUrl,
-                            time = dateTime?.let { outputTimeFormat.format(it) },
+                            time = dateTime?.takeUnless { item.isTimePending }
+                                ?.let { outputTimeFormat.format(it) },
                             type = if (item.isReserved) "reserved" else "booked",
                             cityIndex = currentCityIndex,
                             cityId = item.city?.id,
                             cityName = item.city?.name,
-                            isNoLocation = item.isNoLocation
+                            isNoLocation = item.isNoLocation,
+                            isTimePending = item.isTimePending
                         )
                     )
                 }

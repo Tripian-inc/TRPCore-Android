@@ -5,9 +5,9 @@ import android.os.Bundle
 import androidx.lifecycle.MutableLiveData
 import com.tripian.one.api.pois.model.PoiCategory
 import com.tripian.one.api.pois.model.PoiCategoryGroup
+import com.tripian.trpcore.base.ApiErrorMapper
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.domain.GetPoiCategories
-import com.tripian.trpcore.repository.base.ErrorModel
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.extensions.goBack
 import com.tripian.trpcore.util.extensions.hideLoading
@@ -63,9 +63,8 @@ class FRPoiCategoriesVM @Inject constructor(
                     onPoiCategoriesListener.postValue(poiCategories ?: listOf())
                 }
                 .onFailure { t ->
-                    val msg = (t as? ErrorModel)?.errorDesc ?: t.message
                     hideLoading()
-                    showAlert(AlertType.ERROR, msg)
+                    showAlert(AlertType.ERROR, getLanguageForKey(ApiErrorMapper.userMessageKey(t)))
                 }
         }
     }

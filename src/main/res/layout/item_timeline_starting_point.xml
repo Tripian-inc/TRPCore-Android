@@ -35,7 +35,7 @@
             android:textSize="14sp"
             android:textColor="@color/trp_text_primary"
             android:ellipsize="end"
-            android:maxLines="1"
+            android:maxLines="2"
             tools:text="Hotel ABC" />
 
     </LinearLayout>

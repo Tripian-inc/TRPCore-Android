@@ -6,6 +6,7 @@ import com.tripian.trpcore.base.SuspendUseCase
 import com.tripian.trpcore.domain.usecase.timeline.SegmentTimeRangeAdjustment.datePartOf
 import com.tripian.trpcore.repository.TimelineRepository
 import com.tripian.trpcore.repository.base.ResponseModelBase
+import com.tripian.trpcore.util.TimeSpanRule
 import com.tripian.trpcore.util.extensions.toEditSettings
 import javax.inject.Inject
 
@@ -26,7 +27,8 @@ class UpdateSegmentTimeUseCase @Inject constructor(
         val segmentIndex: Int,
         val original: TimelineSegment,
         val newStartTime: String,  // "HH:mm"
-        val newEndTime: String,    // "HH:mm"
+        /** "HH:mm"; null stores the segment with end = start (unknown duration). */
+        val newEndTime: String?,
         /** Target day "yyyy-MM-dd"; when null the segment's existing date is kept. */
         val newDate: String? = null,
         /** End day "yyyy-MM-dd"; when null the end shares the start's day. */
@@ -43,7 +45,7 @@ class UpdateSegmentTimeUseCase @Inject constructor(
         val endBaseDate = datePartOf(params.newEndDate) ?: baseDate
 
         val newStartDate = "$baseDate ${params.newStartTime}"
-        val newEndDate = "$endBaseDate ${params.newEndTime}"
+        val newEndDate = TimeSpanRule.endOrStart(newStartDate, params.newEndTime?.let { "$endBaseDate $it" })
 
         val segment = params.original.toEditSettings(params.segmentIndex).apply {
             startDate = newStartDate

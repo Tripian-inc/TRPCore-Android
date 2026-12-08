@@ -1,6 +1,7 @@
 package com.tripian.trpcore.domain.model.timeline
 
 import java.io.Serializable
+import kotlin.math.ceil
 
 /**
  * StepRouteInfo
@@ -12,6 +13,7 @@ import java.io.Serializable
  * @param fromStepId Source step ID (null if starting from accommodation/city center)
  * @param toStepId Destination step ID
  * @param encodedGeometry Leg shape as a precision-6 encoded polyline, for drawing on the map
+ * @param isEstimated True when distance and duration are straight-line estimates because no route was returned
  */
 data class StepRouteInfo(
     val distanceMeters: Double,
@@ -19,7 +21,8 @@ data class StepRouteInfo(
     val isWalking: Boolean,
     val fromStepId: Int? = null,
     val toStepId: Int,
-    val encodedGeometry: String? = null
+    val encodedGeometry: String? = null,
+    val isEstimated: Boolean = false
 ) : Serializable {
 
     companion object {
@@ -45,6 +48,14 @@ data class StepRouteInfo(
             (distanceKm * WALKING_MINUTES_PER_KM).toInt().coerceAtLeast(1)
         } else {
             (durationSeconds / 60).toInt().coerceAtLeast(1)
+        }
+
+    /** [durationMinutes] with the same walking heuristic, rounded up instead of truncated. */
+    val durationMinutesRoundedUp: Int
+        get() = if (isWalking && distanceKm < 2.0) {
+            ceil(distanceKm * WALKING_MINUTES_PER_KM).toInt().coerceAtLeast(1)
+        } else {
+            ceil(durationSeconds / 60).toInt().coerceAtLeast(1)
         }
 
     /**

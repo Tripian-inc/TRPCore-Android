@@ -7,8 +7,8 @@ import androidx.core.content.res.ResourcesCompat
 import androidx.recyclerview.widget.RecyclerView
 import com.tripian.trpcore.R
 import com.tripian.trpcore.databinding.ItemDayFilterBinding
+import com.tripian.trpcore.util.CityTimeZones
 import com.tripian.trpcore.util.extensions.appLanguage
-import com.tripian.trpcore.util.extensions.isPastDay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -52,6 +52,16 @@ class DayFilterAdapter(
         }
 
     /**
+     * IANA timezone of the city each day belongs to, for trips spanning several
+     * cities. Takes precedence over [timeZoneId]; a null result falls back to it.
+     */
+    var dayTimeZoneResolver: ((Date) -> String?)? = null
+        set(value) {
+            field = value
+            notifyDataSetChanged()
+        }
+
+    /**
      * Subset of days (in "yyyy-MM-dd" form) that are available for selection.
      * Days outside this set render muted and swallow taps. `null` means "no
      * availability filter" — every day stays selectable (default behavior).
@@ -64,6 +74,13 @@ class DayFilterAdapter(
                 notifyDataSetChanged()
             }
         }
+
+    /**
+     * Optional listener for every tap that is not on a disabled past day, invoked
+     * before [onDaySelected] with whether the day is selectable. Lets a screen react
+     * to taps on unavailable days (which are never selected) and on the selected day.
+     */
+    var onDayTapped: ((position: Int, isSelectable: Boolean) -> Unit)? = null
 
     private val isoDateFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
@@ -81,6 +98,14 @@ class DayFilterAdapter(
 
     /** Returns the Date at [position] or null if the index is out of range. */
     fun dayAt(position: Int): Date? = days.getOrNull(position)
+
+    /** True when the day at [position] is before the current day of its city's clock. */
+    fun isPastDayAt(position: Int): Boolean = dayAt(position)?.let(::isPastDay) ?: false
+
+    private fun isPastDay(date: Date): Boolean {
+        val zone: String? = dayTimeZoneResolver?.invoke(date) ?: timeZoneId
+        return CityTimeZones.isDayInPast(date, zone)
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): DayViewHolder {
         val binding = ItemDayFilterBinding.inflate(
@@ -118,9 +143,7 @@ class DayFilterAdapter(
             binding.tvMonth.text = monthFormat.format(date).lowercase(locale)
 
             val context = binding.root.context
-            val isPast = timeZoneId?.let {
-                com.tripian.trpcore.util.CityTimeZones.isDayInPast(date, it)
-            } ?: date.isPastDay()
+            val isPast = isPastDay(date)
             val isPastDisabled = disablePastDays && isPast
             val isUnavailable = availableDateStrings?.let { isoDateFormatter.format(date) !in it } ?: false
             val isDisabled = isPastDisabled || isUnavailable
@@ -157,9 +180,10 @@ class DayFilterAdapter(
             binding.tvDayNumber.alpha = textAlpha
             binding.tvMonth.alpha = textAlpha
             binding.llDayContainer.alpha = 1.0f
-            binding.llDayContainer.isEnabled = !isDisabled
+            binding.llDayContainer.isEnabled = !isDisabled || (!isPastDisabled && onDayTapped != null)
 
             binding.llDayContainer.setOnClickListener {
+                if (!isPastDisabled) onDayTapped?.invoke(position, !isDisabled)
                 if (isDisabled) return@setOnClickListener
                 if (position != selectedPosition) {
                     onDaySelected(position)

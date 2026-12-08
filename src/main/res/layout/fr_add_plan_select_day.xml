@@ -120,7 +120,7 @@
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardSmartRecommendations"
             android:layout_width="match_parent"
-            android:layout_height="88dp"
+            android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:layout_marginHorizontal="16dp"
             android:clickable="true"
@@ -133,10 +133,14 @@
 
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="match_parent"
+                android:layout_height="wrap_content"
+                android:minHeight="88dp"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
-                android:padding="16dp">
+                android:paddingStart="16dp"
+                android:paddingTop="16dp"
+                android:paddingEnd="32dp"
+                android:paddingBottom="16dp">
 
                 <!-- Icon (52x52) -->
                 <ImageView
@@ -165,18 +169,27 @@
 
                     <TextView
                         android:id="@+id/tvSmartDesc"
-                        android:layout_width="wrap_content"
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="4dp"
                         android:fontFamily="@font/medium"
                         android:textSize="12sp"
                         android:textColor="@color/trp_fgWeak"
-                        android:maxLines="3"
                         tools:text="Get AI-powered recommendations"/>
 
                 </LinearLayout>
 
             </LinearLayout>
+
+            <ImageView
+                android:id="@+id/ivSmartSelectedCheck"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="8dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/trp_ic_check_circle"
+                android:visibility="gone"/>
 
         </com.google.android.material.card.MaterialCardView>
 
@@ -200,7 +213,10 @@
                 android:layout_height="match_parent"
                 android:orientation="horizontal"
                 android:gravity="center_vertical"
-                android:padding="16dp">
+                android:paddingStart="16dp"
+                android:paddingTop="16dp"
+                android:paddingEnd="32dp"
+                android:paddingBottom="16dp">
 
                 <!-- Icon (52x52) -->
                 <ImageView
@@ -242,6 +258,16 @@
                 </LinearLayout>
 
             </LinearLayout>
+
+            <ImageView
+                android:id="@+id/ivManualSelectedCheck"
+                android:layout_width="20dp"
+                android:layout_height="20dp"
+                android:layout_gravity="top|end"
+                android:layout_margin="8dp"
+                android:importantForAccessibility="no"
+                android:src="@drawable/trp_ic_check_circle"
+                android:visibility="gone"/>
 
         </com.google.android.material.card.MaterialCardView>
 
@@ -320,6 +346,16 @@
 
                     </LinearLayout>
 
+                    <ImageView
+                        android:id="@+id/ivCatActivitiesCheck"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="6dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/trp_ic_check_circle"
+                        android:visibility="gone"/>
+
                 </com.google.android.material.card.MaterialCardView>
 
                 <!-- Places of Interest -->
@@ -364,6 +400,16 @@
 
                     </LinearLayout>
 
+                    <ImageView
+                        android:id="@+id/ivCatPlacesCheck"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="6dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/trp_ic_check_circle"
+                        android:visibility="gone"/>
+
                 </com.google.android.material.card.MaterialCardView>
 
                 <!-- Eat & Drink -->
@@ -407,6 +453,16 @@
                             tools:text="Eat &amp; Drink"/>
 
                     </LinearLayout>
+
+                    <ImageView
+                        android:id="@+id/ivCatEatDrinkCheck"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="top|end"
+                        android:layout_margin="6dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/trp_ic_check_circle"
+                        android:visibility="gone"/>
 
                 </com.google.android.material.card.MaterialCardView>
 

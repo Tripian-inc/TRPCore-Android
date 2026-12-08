@@ -1,8 +1,10 @@
 package com.tripian.trpcore.util
 
 import com.tripian.one.api.cities.model.City
+import com.tripian.trpcore.domain.model.timeline.toApiDateString
 import java.util.Calendar
 import java.util.Date
+import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
 
@@ -34,6 +36,14 @@ object CityTimeZones {
     /** "Now" as a [Calendar] in the given timezone (device tz when null/blank). */
     fun nowInZone(timeZoneId: String?): Calendar = Calendar.getInstance(zoneOf(timeZoneId))
 
+    /**
+     * Zone [day] is judged in: its entry in [zonesByDay] ("yyyy-MM-dd" → IANA zone), else
+     * [fallbackCity]'s zone; null when neither is known, meaning the device zone.
+     */
+    fun zoneForDay(day: Date, zonesByDay: Map<String, String>, fallbackCity: City?): String? =
+        zonesByDay[day.toApiDateString()]
+            ?: fallbackCity?.let { timezoneFor(it.id) ?: it.timezone }
+
     /** "Now" in the timezone registered for [cityId]. */
     fun nowForCity(cityId: Int?): Calendar = nowInZone(timezoneFor(cityId))
 
@@ -52,8 +62,11 @@ object CityTimeZones {
      *  - the city's "today" -> current minute-of-day (earlier slots are past)
      *  - past day    -> [Int.MAX_VALUE] (the whole day is past)
      */
-    fun minSelectableMinutes(day: Date, timeZoneId: String?): Int {
-        val now = nowInZone(timeZoneId)
+    fun minSelectableMinutes(day: Date, timeZoneId: String?): Int =
+        minSelectableMinutes(day, nowInZone(timeZoneId))
+
+    /** Same as the timezone overload, evaluated against an explicit city-local [now]. */
+    fun minSelectableMinutes(day: Date, now: Calendar): Int {
         val dk = dayKeyOf(day)
         val nk = dayKey(now)
         return when {
@@ -69,10 +82,48 @@ object CityTimeZones {
 
     /** True when [day] is strictly before the city's current calendar day. */
     fun isDayInPast(day: Date, timeZoneId: String?): Boolean =
-        dayKeyOf(day) < dayKey(nowInZone(timeZoneId))
+        isDayInPast(day, nowInZone(timeZoneId))
 
     fun isDayInPast(day: Date, cityId: Int?): Boolean =
         isDayInPast(day, timezoneFor(cityId))
+
+    /** True when [day] is strictly before the calendar day of the city-local [now]. */
+    fun isDayInPast(day: Date, now: Calendar): Boolean = dayKeyOf(day) < dayKey(now)
+
+    /** True when [day] is the city's current calendar day. */
+    fun isDayToday(day: Date, timeZoneId: String?): Boolean =
+        isDayToday(day, nowInZone(timeZoneId))
+
+    /** True when [day] is the calendar day of the city-local [now]. */
+    fun isDayToday(day: Date, now: Calendar): Boolean = dayKeyOf(day) == dayKey(now)
+
+    /**
+     * Index the add-plan day picker opens on: [requestedIndex] unless that day is past,
+     * otherwise today's index, then the first day that is not past, then the last day.
+     */
+    fun initialSelectableDayIndex(
+        days: List<Date>,
+        requestedIndex: Int,
+        isPast: (Date) -> Boolean,
+        isToday: (Date) -> Boolean
+    ): Int {
+        if (requestedIndex !in days.indices || !isPast(days[requestedIndex])) return requestedIndex
+        val todayIndex = days.indexOfFirst(isToday)
+        if (todayIndex >= 0) return todayIndex
+        val firstFutureIndex = days.indexOfFirst { !isPast(it) }
+        if (firstFutureIndex >= 0) return firstFutureIndex
+        return days.lastIndex
+    }
+
+    /** True when the "yyyy-MM-dd" [apiDate] is the calendar day of the city-local [now]. */
+    fun isApiDateToday(apiDate: String, now: Calendar): Boolean =
+        apiDate.trim().take(10) == String.format(
+            Locale.US,
+            "%04d-%02d-%02d",
+            now.get(Calendar.YEAR),
+            now.get(Calendar.MONTH) + 1,
+            now.get(Calendar.DAY_OF_MONTH)
+        )
 
     /**
      * Picker floor as "HH:mm"; null when the whole day is open, "23:59" when fully past.
@@ -101,8 +152,12 @@ object CityTimeZones {
      * minutes remain). Exclusive — the minute before the earliest slot. See
      * [defaultStartTime] for the suggested prefill value.
      */
-    fun minSelectableTimeRounded(day: Date, timeZoneId: String?): String? {
-        val nowMinutes = minSelectableMinutes(day, timeZoneId)
+    fun minSelectableTimeRounded(day: Date, timeZoneId: String?): String? =
+        minSelectableTimeRounded(day, nowInZone(timeZoneId))
+
+    /** Same as the timezone overload, evaluated against an explicit city-local [now]. */
+    fun minSelectableTimeRounded(day: Date, now: Calendar): String? {
+        val nowMinutes = minSelectableMinutes(day, now)
         if (nowMinutes <= 0) return null
         if (nowMinutes >= 24 * 60) return "23:59"
         val earliest = roundUpToHalfHour(nowMinutes)
@@ -145,12 +200,51 @@ object CityTimeZones {
      * True when the "HH:mm" [timeSlot] on [day] is in the past for the city's clock.
      * Blank/malformed slots are treated as not-past.
      */
-    fun isTimeSlotInPast(day: Date, timeSlot: String?, timeZoneId: String?): Boolean {
-        val parts = timeSlot?.split(":") ?: return false
-        val minutes = runCatching { parts[0].toInt() * 60 + parts[1].toInt() }.getOrNull() ?: return false
-        return minutes < minSelectableMinutes(day, timeZoneId)
+    fun isTimeSlotInPast(day: Date, timeSlot: String?, timeZoneId: String?): Boolean =
+        isTimeSlotInPast(day, timeSlot, nowInZone(timeZoneId))
+
+    /** Same as the timezone overload, evaluated against an explicit city-local [now]. */
+    fun isTimeSlotInPast(day: Date, timeSlot: String?, now: Calendar): Boolean {
+        val minutes = minutesOf(timeSlot) ?: return false
+        return minutes < minSelectableMinutes(day, now)
     }
 
     fun isTimeSlotInPast(day: Date, timeSlot: String?, cityId: Int?): Boolean =
         isTimeSlotInPast(day, timeSlot, timezoneFor(cityId))
+
+    /** Minutes-into-day of an "HH:mm" string, or null when blank or malformed. */
+    fun minutesOf(timeSlot: String?): Int? {
+        val parts = timeSlot?.split(":") ?: return null
+        return runCatching { parts[0].toInt() * 60 + parts[1].toInt() }.getOrNull()
+    }
+
+    /** "Now" in [city]'s timezone (registered zone first, then the city's own field). */
+    fun nowInCity(city: City?): Calendar = nowInZone(timezoneFor(city?.id) ?: city?.timezone)
+
+    /** Picker suffix for a UTC offset in minutes: " (GMT+3)", " (GMT-5)", " (GMT+5:30)", " (GMT)". */
+    fun gmtOffsetSuffix(offsetMinutes: Int): String {
+        if (offsetMinutes == 0) return " (GMT)"
+        val sign = if (offsetMinutes > 0) "+" else "-"
+        val absMinutes = kotlin.math.abs(offsetMinutes)
+        val hours = absMinutes / 60
+        val minutes = absMinutes % 60
+        val body = if (minutes == 0) "$hours" else String.format(Locale.US, "%d:%02d", hours, minutes)
+        return " (GMT$sign$body)"
+    }
+
+    /**
+     * Offset suffix of [timeZoneId] on the trip day [day] (device-local y-m-d, DST aware),
+     * or null when the zone is blank or not a recognised timezone.
+     */
+    fun gmtOffsetSuffix(timeZoneId: String?, day: Date): String? {
+        val id = timeZoneId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val zone = TimeZone.getTimeZone(id)
+        if (zone.id == "GMT" && !id.equals("GMT", ignoreCase = true)) return null
+        val local = Calendar.getInstance().apply { time = day }
+        val noonInZone = Calendar.getInstance(zone).apply {
+            clear()
+            set(local.get(Calendar.YEAR), local.get(Calendar.MONTH), local.get(Calendar.DAY_OF_MONTH), 12, 0)
+        }
+        return gmtOffsetSuffix(zone.getOffset(noonInZone.timeInMillis) / 60_000)
+    }
 }

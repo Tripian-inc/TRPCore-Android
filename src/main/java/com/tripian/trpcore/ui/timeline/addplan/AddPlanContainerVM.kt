@@ -15,13 +15,16 @@ import com.tripian.trpcore.domain.model.timeline.AddPlanData
 import com.tripian.trpcore.domain.model.timeline.toApiDateString
 import com.tripian.trpcore.domain.model.timeline.AddPlanMode
 import com.tripian.trpcore.domain.model.timeline.AddPlanStep
+import com.tripian.trpcore.domain.model.timeline.AddPlanTimeRules
+import com.tripian.trpcore.domain.model.timeline.DayChangeTimeResult
 import com.tripian.trpcore.domain.model.timeline.ManualCategory
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
+import com.tripian.trpcore.domain.model.timeline.asTimeSlotsByDay
 import com.tripian.trpcore.domain.model.timeline.SmartCategory
 import com.tripian.trpcore.repository.TripRepository
 import com.tripian.trpcore.ui.timeline.addplan.MaterialTimePickerHelper
 import com.tripian.trpcore.util.extensions.asIdsByDay
-import com.tripian.trpcore.util.extensions.isPastDay
-import com.tripian.trpcore.util.extensions.isTodayDate
+import com.tripian.trpcore.util.extensions.getSerializableCompat
 import com.tripian.trpcore.util.CityTimeZones
 import com.tripian.trpcore.util.LanguageConst
 import androidx.lifecycle.viewModelScope
@@ -140,8 +143,11 @@ class AddPlanContainerVM @Inject constructor(
 
     private var plannedActivityIdsByDay: Map<String, List<String>> = emptyMap()
     private var plannedPoiIdsByDay: Map<String, List<String>> = emptyMap()
+    private var plannedTimeSlotsByDay: Map<String, List<PlannedTimeSlot>> = emptyMap()
 
     private var tripWideExcludedActivityIds: List<String> = emptyList()
+
+    private var dayTimeZones: Map<String, String> = emptyMap()
 
     var selectedStartingPointOptionId: Int = StartingPointOption.CITY_CENTER
         private set
@@ -166,21 +172,21 @@ class AddPlanContainerVM @Inject constructor(
         bookedActivities = args.getSerializable(ARG_BOOKED_ACTIVITIES) as? ArrayList<TimelineSegment> ?: arrayListOf()
         plannedActivityIdsByDay = args.getSerializable(ARG_PLANNED_ACTIVITY_IDS).asIdsByDay()
         plannedPoiIdsByDay = args.getSerializable(ARG_PLANNED_POI_IDS).asIdsByDay()
+        plannedTimeSlotsByDay = args.getSerializable(ARG_PLANNED_TIME_SLOTS).asTimeSlotsByDay()
         tripWideExcludedActivityIds =
             args.getStringArrayList(ARG_TRIP_WIDE_EXCLUDED_IDS).orEmpty()
         defaultTravelers = args.getInt(ARG_DEFAULT_TRAVELERS, 1).coerceAtLeast(1)
         _travelers.value = defaultTravelers
         planData.travelers = defaultTravelers
+        dayTimeZones = args.getSerializableCompat<HashMap<String, String>>(ARG_DAY_TIME_ZONES).orEmpty()
 
-        if (dayIndex in days.indices && days[dayIndex].isPastDay()) {
-            val todayIndex = days.indexOfFirst { it.isTodayDate() }
-            val firstFutureIndex = days.indexOfFirst { !it.isPastDay() }
-            dayIndex = when {
-                todayIndex >= 0 -> todayIndex
-                firstFutureIndex >= 0 -> firstFutureIndex
-                else -> (days.size - 1).coerceAtLeast(0)
-            }
-        }
+        val fallbackCity = city ?: citiesList.firstOrNull()
+        dayIndex = CityTimeZones.initialSelectableDayIndex(
+            days = days,
+            requestedIndex = dayIndex,
+            isPast = { CityTimeZones.isDayInPast(it, CityTimeZones.zoneForDay(it, dayTimeZones, fallbackCity)) },
+            isToday = { CityTimeZones.isDayToday(it, CityTimeZones.zoneForDay(it, dayTimeZones, fallbackCity)) }
+        )
 
         _availableDays.value = days
         _selectedDayIndex.value = dayIndex
@@ -266,18 +272,43 @@ class AddPlanContainerVM @Inject constructor(
         return CityTimeZones.defaultStartTime(day, _selectedCity.value)
     }
 
+    /**
+     * IANA zone the day picker judges [date] in: the zone of the city that day belongs to,
+     * else the selected city's; null means the device zone.
+     */
+    fun timeZoneIdForDay(date: Date): String? =
+        CityTimeZones.zoneForDay(date, dayTimeZones, _selectedCity.value)
+
+    /** "yyyy-MM-dd" → zone of the city that day belongs to, as passed by the timeline. */
+    fun dayTimeZones(): Map<String, String> = dayTimeZones
+
     /** Selected city's IANA timezone (e.g. "Europe/Madrid"), or null. */
     fun selectedCityTimeZone(): String? = _selectedCity.value?.timezone
 
     // =====================
     // DAY SELECTION
     // =====================
+    /**
+     * Selects the plan day and re-validates the chosen times against it
+     * (see [AddPlanTimeRules.onDayChange]).
+     */
     fun selectDay(index: Int) {
         val days = _availableDays.value ?: return
         if (index >= 0 && index < days.size) {
+            val newDay = days[index]
             _selectedDayIndex.value = index
-            planData.selectedDay = days[index]
+            planData.selectedDay = newDay
             planData.selectedDayIndex = index
+            val result = AddPlanTimeRules.onDayChange(
+                newDay,
+                _startTime.value,
+                _endTime.value,
+                CityTimeZones.nowInCity(_selectedCity.value)
+            )
+            if (result is DayChangeTimeResult.Reset) {
+                resetTimesToDefault()
+            }
+            updateContinueButtonState()
         }
     }
 
@@ -351,6 +382,9 @@ class AddPlanContainerVM @Inject constructor(
     fun getPlannedActivityIdsByDay(): Map<String, List<String>> = plannedActivityIdsByDay
 
     fun getPlannedPoiIdsByDay(): Map<String, List<String>> = plannedPoiIdsByDay
+
+    /** "yyyy-MM-dd" → timed plans of that day, as handed over by the timeline. */
+    fun getPlannedTimeSlotsByDay(): Map<String, List<PlannedTimeSlot>> = plannedTimeSlotsByDay
 
     /** Activity ids excluded on every day of the trip (bookings + removed favorites). */
     fun getTripWideExcludedActivityIds(): List<String> = tripWideExcludedActivityIds
@@ -489,6 +523,10 @@ class AddPlanContainerVM @Inject constructor(
                 }
             }
             AddPlanStep.TIME_AND_TRAVELERS -> {
+                if (!planData.canContinueFromTimeAndTravelers()) {
+                    updateContinueButtonState()
+                    return
+                }
                 _currentStep.value = AddPlanStep.CATEGORY_SELECTION
                 updateUI()
             }
@@ -549,15 +587,20 @@ class AddPlanContainerVM @Inject constructor(
     }
 
     private fun clearTimeAndTravelersStep() {
-        _startTime.value = null
-        _endTime.value = null
-        planData.startTime = null
-        planData.endTime = null
+        resetTimesToDefault()
 
         _travelers.value = defaultTravelers
         planData.travelers = defaultTravelers
 
         clearStartingPoint()
+    }
+
+    /** Returns start/end time to the form's initial (unselected) state. */
+    private fun resetTimesToDefault() {
+        _startTime.value = null
+        _endTime.value = null
+        planData.startTime = null
+        planData.endTime = null
     }
 
     private fun clearCategorySelectionStep() {
@@ -646,7 +689,9 @@ class AddPlanContainerVM @Inject constructor(
         const val ARG_BOOKED_ACTIVITIES = "bookedActivities"
         const val ARG_PLANNED_ACTIVITY_IDS = "plannedActivityIdsByDay"
         const val ARG_PLANNED_POI_IDS = "plannedPoiIdsByDay"
+        const val ARG_PLANNED_TIME_SLOTS = "plannedTimeSlotsByDay"
         const val ARG_TRIP_WIDE_EXCLUDED_IDS = "tripWideExcludedActivityIds"
         const val ARG_DEFAULT_TRAVELERS = "defaultTravelers"
+        const val ARG_DAY_TIME_ZONES = "dayTimeZones"
     }
 }

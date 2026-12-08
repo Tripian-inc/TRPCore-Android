@@ -5,11 +5,12 @@ import android.util.AttributeSet
 import android.view.LayoutInflater
 import android.view.View
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.recyclerview.widget.GridLayoutManager
 import com.tripian.trpcore.databinding.ViewMonthCalendarBinding
+import com.tripian.trpcore.util.SdkLocale
 import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Locale
 
 /**
  * Inline month calendar with start..end range selection, matching the create-trip
@@ -26,8 +27,6 @@ class MonthCalendarView @JvmOverloads constructor(
 
     private val binding = ViewMonthCalendarBinding.inflate(LayoutInflater.from(context), this)
     private val dayAdapter = CalendarDayAdapter { onDayTapped(it) }
-    private val monthFormat = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
-
     private val today: Calendar = Calendar.getInstance().stripTime()
     private val currentMonth: Calendar = (today.clone() as Calendar).apply {
         set(Calendar.DAY_OF_MONTH, 1)
@@ -52,6 +51,7 @@ class MonthCalendarView @JvmOverloads constructor(
         binding.rvDays.adapter = dayAdapter
         binding.ivPrevMonth.setOnClickListener { shiftMonth(-1) }
         binding.ivNextMonth.setOnClickListener { shiftMonth(1) }
+        renderWeekdayLetters()
         render()
     }
 
@@ -86,9 +86,23 @@ class MonthCalendarView @JvmOverloads constructor(
     }
 
     private fun render() {
-        binding.tvMonthLabel.text = monthFormat.format(currentMonth.time)
+        val locale = SdkLocale.current()
+        binding.tvMonthLabel.text = SimpleDateFormat("LLLL yyyy", locale)
+            .format(currentMonth.time)
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(locale) else it.toString() }
         binding.ivPrevMonth.visibility = if (canGoPrev()) View.VISIBLE else View.INVISIBLE
         dayAdapter.setDays(buildDays())
+    }
+
+    private fun renderWeekdayLetters() {
+        val locale = SdkLocale.current()
+        val letterFormat = SimpleDateFormat("EEEEE", locale)
+        val day = Calendar.getInstance().apply { set(Calendar.DAY_OF_WEEK, Calendar.MONDAY) }
+        for (index in 0 until binding.weekdayRow.childCount) {
+            (binding.weekdayRow.getChildAt(index) as? TextView)?.text =
+                letterFormat.format(day.time).uppercase(locale)
+            day.add(Calendar.DAY_OF_MONTH, 1)
+        }
     }
 
     private fun buildDays(): List<CalendarDay> {

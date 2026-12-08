@@ -7,6 +7,7 @@ import com.tripian.trpcore.R
 import com.tripian.trpcore.domain.model.itinerary.ItineraryWithActivities
 import com.tripian.trpcore.domain.model.itinerary.SegmentActivityItem
 import com.tripian.trpcore.domain.model.itinerary.SegmentFavoriteItem
+import com.tripian.trpcore.util.NexusPriceFormatter
 import com.tripian.trpcore.util.Preferences
 
 /**
@@ -146,4 +147,15 @@ class NexusHostStrategy : HostStrategy() {
 
     /** List the day's reservations and plan steps chronologically, routed end to end. */
     override fun usesFlatTimeline(): Boolean = true
+
+    /** A missing currency means the SDK's current currency. */
+    override fun fallbackCurrency(sdkCurrency: String): String = sdkCurrency
+
+    /** Nexus price text, e.g. "USD $59" or "EUR 1.234,50 €". */
+    override fun formatPrice(price: Double, currency: String?, sdkCurrency: String): String =
+        NexusPriceFormatter.format(price, currency, fallbackCurrency(sdkCurrency))
+
+    /** Filter labels use the same Nexus price text as the cards. */
+    override fun formatFilterPrice(price: Float, currency: String, sdkCurrency: String): String =
+        NexusPriceFormatter.format(price.toDouble(), currency, fallbackCurrency(sdkCurrency))
 }

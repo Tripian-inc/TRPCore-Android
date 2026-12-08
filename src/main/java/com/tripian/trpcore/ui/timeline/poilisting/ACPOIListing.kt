@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.AppBarLayout
@@ -17,18 +19,22 @@ import com.tripian.trpcore.base.BaseActivity
 import com.tripian.trpcore.databinding.AcPoiListingBinding
 import com.tripian.trpcore.domain.model.timeline.AddPlanData
 import com.tripian.trpcore.domain.model.timeline.FilterData
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
 import com.tripian.trpcore.domain.model.timeline.SortOption
+import com.tripian.trpcore.domain.model.timeline.asTimeSlotsByDay
+import com.tripian.trpcore.domain.model.timeline.toSerializableTimeSlotsByDay
 import com.tripian.trpcore.ui.timeline.TimeSelectionBottomSheet
 import com.tripian.trpcore.util.extensions.toSerializableIdsByDay
 import com.tripian.trpcore.util.extensions.asIdsByDay
 import com.tripian.trpcore.ui.timeline.poidetail.ACPOIDetail
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.SdkLocale
 import com.tripian.trpcore.util.extensions.applyBottomSystemBarInsetPadding
 import com.tripian.trpcore.util.extensions.dp
+import com.tripian.trpcore.util.extensions.getSerializableCompat
 import com.tripian.trpcore.util.widget.SearchBarView
 import java.text.SimpleDateFormat
-import java.util.Locale
 
 /**
  * ACPOIListing
@@ -39,9 +45,9 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
 
     private var poiAdapter: AdapterPOIListing? = null
     private var timeSelectionBottomSheet: TimeSelectionBottomSheet? = null
+    private var dayTimeZones: Map<String, String> = emptyMap()
     private var filterBottomSheet: FilterBottomSheet? = null
     private var sortBottomSheet: SortBottomSheet? = null
-    private var selectedPoi: Poi? = null
     private var pendingScrollToTop = false
 
     override fun getViewBinding() = AcPoiListingBinding.inflate(layoutInflater)
@@ -60,9 +66,11 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
             val listingType = intent.getSerializableExtra(EXTRA_LISTING_TYPE) as? POIListingType
                 ?: POIListingType.PLACES_OF_INTEREST
             val plannedPoiIdsByDay = intent.getSerializableExtra(EXTRA_PLANNED_POI_IDS).asIdsByDay()
+            val plannedTimeSlotsByDay = intent.getSerializableExtra(EXTRA_PLANNED_TIME_SLOTS).asTimeSlotsByDay()
+            dayTimeZones = intent.getSerializableCompat<HashMap<String, String>>(EXTRA_DAY_TIME_ZONES).orEmpty()
 
             planData?.let {
-                viewModel.initialize(it, tripHash, listingType, plannedPoiIdsByDay)
+                viewModel.initialize(it, tripHash, listingType, plannedPoiIdsByDay, plannedTimeSlotsByDay)
 
                 val title = when (listingType) {
                     POIListingType.PLACES_OF_INTEREST -> viewModel.getLanguageForKey(LanguageConst.ADD_PLAN_TITLE_PLACES_OF_INTEREST)
@@ -102,9 +110,10 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
         }
 
         viewModel.poiCount.observe(this) { count ->
-            val placesText =
-                viewModel.getLanguageForKey(LanguageConst.ADD_PLAN_TITLE_PLACES_OF_INTEREST)
-            binding.tvResultCount.text = "$count $placesText"
+            val key = PlaceCountLabel.labelKey(count)
+            val unit = viewModel.getLanguageForKey(key)
+                .let { if (it.isBlank() || it == key) PlaceCountLabel.fallback(count) else it }
+            binding.tvResultCount.text = PlaceCountLabel.format(count, unit)
         }
 
         viewModel.showTimeSelection.observe(this) { poi ->
@@ -120,6 +129,19 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
                 viewModel.clearAddSegmentError()
                 timeSelectionBottomSheet?.hideInSheetLoadingOverlay()
                 showAlert(AlertType.ERROR, it)
+            }
+        }
+
+        viewModel.addInlineState.observe(this) { state ->
+            timeSelectionBottomSheet?.takeIf { it.isAdded }?.showInlineMessage(state.text, state.blocksConfirm)
+        }
+
+        viewModel.addLoaderVisible.observe(this) { visible ->
+            val sheet = timeSelectionBottomSheet?.takeIf { it.isAdded } ?: return@observe
+            if (visible == true) {
+                sheet.showInSheetLoadingOverlay(LanguageConst.LOADING_TEXT_ADDING_TO_ITINERARY, "Adding to itinerary")
+            } else {
+                sheet.hideInSheetLoadingOverlay()
             }
         }
 
@@ -158,7 +180,9 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
                         tripEndDate = intent.getStringExtra(EXTRA_TRIP_END_DATE)
                     )
                 )
-            }
+            },
+            isAdded = { poi -> viewModel.isPoiPlanned(poi) },
+            addedLabel = { viewModel.addedBadgeLabel() }
         )
         binding.rvPOIs.applyBottomSystemBarInsetPadding()
         binding.rvPOIs.apply {
@@ -284,27 +308,28 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
     }
 
     private fun showTimeRangeBottomSheet(poi: Poi) {
-        selectedPoi = poi
-
         timeSelectionBottomSheet = TimeSelectionBottomSheet.newInstance(
             minTime = viewModel.minSelectableTimeForSelectedDay(),
             defaultStartTime = viewModel.defaultStartTimeForSelectedDay(),
             openingHours = poi.hours,
-            selectedDay = viewModel.getSelectedDate()
+            selectedDay = viewModel.getSelectedDate(),
+            timeZoneId = viewModel.selectedCityTimeZone(),
+            selectableDays = viewModel.getAvailableDays(),
+            dayTimeZones = dayTimeZones
         )
-        timeSelectionBottomSheet?.setOnTimeSelectedListener { startTime, endTime ->
-            val currentPoi = selectedPoi ?: return@setOnTimeSelectedListener
-            val selectedDate = viewModel.getSelectedDate() ?: return@setOnTimeSelectedListener
+        timeSelectionBottomSheet?.let(::observeTimeSheetClosed)
+        timeSelectionBottomSheet?.setOnDayTimeSelectedListener { day, startTime, endTime ->
+            val selectedDate = day ?: return@setOnDayTimeSelectedListener
 
             if (startTime != null && endTime != null) {
-                timeSelectionBottomSheet?.showInSheetLoadingOverlay(
-                    LanguageConst.LOADING_TEXT_ADDING_TO_ITINERARY, "Adding to itinerary"
-                )
-                viewModel.createManualPoiSegment(currentPoi, selectedDate, startTime, endTime)
+                viewModel.onTimeConfirmed(poi, selectedDate, startTime, endTime)
             }
 
-            selectedPoi = null
             viewModel.clearTimeSelection()
+        }
+        viewModel.resetConflictWarning()
+        timeSelectionBottomSheet?.setOnDaySelectionChangedListener { day, startTime, endTime ->
+            viewModel.onTimeSelectionChanged(poi, day, startTime, endTime)
         }
         TRPAnalytics.screen(
             TRPAnalyticsScreen.TIME_SELECTION,
@@ -317,6 +342,14 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
         timeSelectionBottomSheet?.show(supportFragmentManager, TimeSelectionBottomSheet.TAG)
     }
 
+    /** Tells the VM when [sheet] goes away while it is still the current time sheet. */
+    private fun observeTimeSheetClosed(sheet: TimeSelectionBottomSheet) {
+        sheet.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            val isCurrentSheet = timeSelectionBottomSheet == null || timeSelectionBottomSheet === sheet
+            if (event == Lifecycle.Event.ON_DESTROY && isCurrentSheet) viewModel.onTimeSheetClosed()
+        })
+    }
+
     /**
      * Final step of the add-POI flow: dismisses the time selection sheet, shows a
      * confirmation toast and pre-arms RESULT_OK for back navigation. Does not finish —
@@ -327,7 +360,7 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
         timeSelectionBottomSheet?.dismiss()
         timeSelectionBottomSheet = null
 
-        val dayLabel = SimpleDateFormat("EEEE dd/MM", Locale.getDefault())
+        val dayLabel = SimpleDateFormat("EEEE dd/MM", SdkLocale.current())
             .format(result.selectedDate)
 
         val template = viewModel.getLanguageForKey(LanguageConst.ADD_PLAN_TOAST_ACTIVITY_ADDED)
@@ -337,9 +370,10 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
             .replace("%2\$@", dayLabel)
 
         showAlert(AlertType.SUCCESS, message)
+        poiAdapter?.refreshAddedState()
 
         val resultIntent = Intent().apply {
-            putExtra(RESULT_SELECTED_DAY_INDEX, viewModel.getSelectedDayIndex())
+            putExtra(RESULT_SELECTED_DAY_INDEX, viewModel.addedDayIndex(result.selectedDate))
         }
         setResult(Activity.RESULT_OK, resultIntent)
     }
@@ -353,10 +387,15 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
         const val EXTRA_TRIP_START_DATE = "extra_trip_start_date"
         const val EXTRA_TRIP_END_DATE = "extra_trip_end_date"
         const val EXTRA_PLANNED_POI_IDS = "extra_planned_poi_ids"
+        const val EXTRA_PLANNED_TIME_SLOTS = "extra_planned_time_slots"
+        const val EXTRA_DAY_TIME_ZONES = "extra_day_time_zones"
 
         /**
          * @param plannedPoiIdsByDay "yyyy-MM-dd" → POI ids that day already holds; a
          *   place the chosen day already has cannot be added again.
+         * @param plannedTimeSlotsByDay "yyyy-MM-dd" → timed plans of that day, used to warn
+         *   about overlaps and unreachable neighbours before adding.
+         * @param dayTimeZones "yyyy-MM-dd" → zone of that day's city, used to grey out past days.
          */
         fun launch(
             context: Context,
@@ -365,7 +404,9 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
             listingType: POIListingType,
             tripStartDate: String? = null,
             tripEndDate: String? = null,
-            plannedPoiIdsByDay: Map<String, List<String>> = emptyMap()
+            plannedPoiIdsByDay: Map<String, List<String>> = emptyMap(),
+            plannedTimeSlotsByDay: Map<String, List<PlannedTimeSlot>> = emptyMap(),
+            dayTimeZones: Map<String, String> = emptyMap()
         ): Intent {
             return Intent(context, ACPOIListing::class.java).apply {
                 putExtra(EXTRA_PLAN_DATA, planData)
@@ -374,6 +415,8 @@ class ACPOIListing : BaseActivity<AcPoiListingBinding, ACPOIListingVM>() {
                 putExtra(EXTRA_TRIP_START_DATE, tripStartDate)
                 putExtra(EXTRA_TRIP_END_DATE, tripEndDate)
                 putExtra(EXTRA_PLANNED_POI_IDS, plannedPoiIdsByDay.toSerializableIdsByDay())
+                putExtra(EXTRA_PLANNED_TIME_SLOTS, plannedTimeSlotsByDay.toSerializableTimeSlotsByDay())
+                putExtra(EXTRA_DAY_TIME_ZONES, HashMap(dayTimeZones))
             }
         }
     }

@@ -32,7 +32,7 @@ data class ActivityCardData(
                 duration = tour.duration,
                 isRefundable = tour.tags?.contains("non_refundable") != true,
                 price = tour.price,
-                currency = tour.currency ?: "EUR"
+                currency = tour.currency.orEmpty()
             )
         }
 
@@ -49,7 +49,7 @@ data class ActivityCardData(
                 duration = favorite.duration,
                 isRefundable = favorite.cancellation?.lowercase() != "non_refundable",
                 price = favorite.price?.value,
-                currency = favorite.price?.currency ?: "EUR"
+                currency = favorite.price?.currency.orEmpty()
             )
         }
     }

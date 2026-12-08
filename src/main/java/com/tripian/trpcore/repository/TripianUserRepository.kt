@@ -7,6 +7,7 @@ import com.tripian.one.api.users.model.LoginResponse
 import com.tripian.one.api.users.model.User
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.base.awaitCallback
+import com.tripian.trpcore.domain.LightLoginHandoff
 import com.tripian.trpcore.util.Preferences
 import com.tripian.trpcore.util.Strings
 import javax.inject.Inject
@@ -48,5 +49,6 @@ class TripianUserRepository @Inject constructor(
     fun logout() {
         pref.clearSessionData()
         user = null
+        LightLoginHandoff.shared.clear()
     }
 }

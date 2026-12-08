@@ -48,7 +48,13 @@ class ACMyTrips : BaseActivity<ActivityMyTripsBinding, ACMyTripsVM>() {
                         TRPAnalyticsParam.CITY_NAME to trip.city?.name
                     )
                 )
-                TRPCore.core.startTimeline(this, trip.tripHash, intent.getStringExtra("uniqueId"))
+                TRPCore.core.startTimeline(
+                    this,
+                    trip.tripHash,
+                    intent.getStringExtra("uniqueId"),
+                    appLanguage = intent.getStringExtra("language"),
+                    appCurrency = intent.getStringExtra("currency")
+                )
             },
             onDeleteClicked = { trip -> showDeleteConfirmation(trip) }
         )

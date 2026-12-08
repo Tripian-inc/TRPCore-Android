@@ -9,7 +9,9 @@ import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.view.animation.DecelerateInterpolator
+import android.widget.FrameLayout
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -21,11 +23,13 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.PagerSnapHelper
 import androidx.recyclerview.widget.RecyclerView
+import com.tripian.one.api.cities.model.City
 import com.tripian.one.api.pois.model.Poi
 import com.tripian.trpcore.analytics.TRPAnalytics
 import com.tripian.trpcore.analytics.TRPAnalyticsParam
 import com.tripian.trpcore.analytics.TRPAnalyticsScreen
 import com.tripian.trpcore.base.BaseActivity
+import com.tripian.trpcore.R
 import com.tripian.trpcore.base.FRWarning
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.ActivityTimelineBinding
@@ -49,7 +53,10 @@ import com.tripian.trpcore.ui.timeline.savedplans.ACSavedPlans
 import com.tripian.trpcore.ui.timeline.views.NoCityView
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TRPPerf
+import com.tripian.trpcore.util.TimeSpanRule
 import com.tripian.trpcore.util.dialog.DGActionListener
+import com.tripian.trpcore.util.widget.MapView
 import com.tripian.trpcore.util.extensions.applyBottomSystemBarInsetPadding
 import com.tripian.trpcore.util.extensions.consumeSystemBarPadding
 import com.tripian.trpcore.util.extensions.dp
@@ -74,8 +81,11 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
     private var fabAddInitialBottomMargin = 0
     private var fabListInitialBottomMargin = 0
     private var contentInitialBottomPadding = 0
+    private var timelineInitialBottomPadding = 0
 
     private var changeTimeSheet: ActivityTimeSelectionBottomSheet? = null
+    private var conflictBandRevealRequested = false
+    private var renderedCities: List<City>? = null
 
     private val poiSelectionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -106,6 +116,76 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
     override fun getViewBinding() = ActivityTimelineBinding.inflate(layoutInflater)
 
+    private val mapViewHolder = lazy(LazyThreadSafetyMode.NONE) { createMapView() }
+    private val mapView: MapView by mapViewHolder
+
+    /** Creates the map inside the map container on first use and wires its listeners. */
+    private fun createMapView(): MapView {
+        val view = MapView(this).apply { id = R.id.mapView }
+        binding.mapContainer.addView(
+            view,
+            0,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        bindMapListeners(view)
+        return view
+    }
+
+    private fun bindMapListeners(map: MapView) {
+        map.setOnMapClickListener { mapStep ->
+            handleMapItemClick(mapStep)
+        }
+
+        map.setOnMapEmptyClickListener {
+            if (viewModel.mapSteps.value.isNullOrEmpty()) return@setOnMapEmptyClickListener
+            val now = System.currentTimeMillis()
+            if (now - lastMapEmptyClickAtMs < MAP_EMPTY_CLICK_DEBOUNCE_MS) {
+                return@setOnMapEmptyClickListener
+            }
+            lastMapEmptyClickAtMs = now
+            if (isBottomListVisible) {
+                hideMapBottomList()
+            } else {
+                showMapBottomList()
+            }
+        }
+
+        map.setOnMapLoadListener {
+        }
+
+        map.setOnMapInteractionListener {
+            hideMapBottomList()
+        }
+
+        map.setOnZoomLevelListener { zoomLevel ->
+            viewModel.onZoomLevelChanged(zoomLevel)
+        }
+    }
+
+    /**
+     * Builds the map right after the timeline's first frame (which already shows the loader),
+     * unless something needed it earlier.
+     */
+    private fun createMapAfterFirstDraw() {
+        val decor = window.decorView
+        var firstDrawSeen = false
+        decor.viewTreeObserver.addOnDrawListener(object : ViewTreeObserver.OnDrawListener {
+            override fun onDraw() {
+                if (firstDrawSeen) return
+                firstDrawSeen = true
+                val listener = this
+                decor.post {
+                    decor.viewTreeObserver.removeOnDrawListener(listener)
+                    TRPPerf.mark(TRPPerf.TIMELINE_FIRST_DRAW)
+                    if (!isFinishing && !isDestroyed) mapViewHolder.value
+                }
+            }
+        })
+    }
+
     override fun setListeners() {
         // Expose this running SDK task so a host (e.g. the Capacitor
         // TripianNavigateBridge.returnToSdk) can bring the timeline to the front.
@@ -116,6 +196,7 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
         fabAddInitialBottomMargin =
             (binding.fabAddPlan.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+        timelineInitialBottomPadding = binding.rvTimeline.paddingBottom
         val rvMapBottomListBottomMargin =
             (binding.rvMapBottomList.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
 
@@ -131,7 +212,6 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
             insets
         }
-
 
         binding.rvMapBottomList.doOnLayout {
             bottomListHeight = it.height
@@ -154,12 +234,13 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
             showAddPlanSheet()
         }
 
+        binding.dayFilterView.dayTimeZoneResolver = viewModel::timeZoneIdForDay
         binding.dayFilterView.setOnDaySelectedListener { index ->
             viewModel.selectDay(index)
             binding.rvTimeline.scrollToPosition(0)
             if (viewModel.isMapMode.value == true) {
                 lifecycleScope.launch {
-                    binding.mapView.moveCameraTo(viewModel.getSelectedDayCityCoordinate())
+                    mapView.moveCameraTo(viewModel.getSelectedDayCityCoordinate())
                 }
             }
         }
@@ -176,42 +257,13 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
             viewModel.showNearMePois()
         }
 
-        binding.mapView.setOnMapClickListener { mapStep ->
-            handleMapItemClick(mapStep)
-        }
-
-        binding.mapView.setOnMapEmptyClickListener {
-            if (viewModel.mapSteps.value.isNullOrEmpty()) return@setOnMapEmptyClickListener
-            val now = System.currentTimeMillis()
-            if (now - lastMapEmptyClickAtMs < MAP_EMPTY_CLICK_DEBOUNCE_MS) {
-                return@setOnMapEmptyClickListener
-            }
-            lastMapEmptyClickAtMs = now
-            if (isBottomListVisible) {
-                hideMapBottomList()
-            } else {
-                showMapBottomList()
-            }
-        }
-
-        binding.mapView.setOnMapLoadListener {
-        }
-
-        binding.mapView.setOnMapInteractionListener {
-            hideMapBottomList()
-        }
-
-        binding.mapView.setOnZoomLevelListener { zoomLevel ->
-            viewModel.onZoomLevelChanged(zoomLevel)
-        }
-
         binding.btnMainView.setOnClickListener {
             viewModel.onMainViewClicked()
 
             hideMapBottomList()
 
             lifecycleScope.launch {
-                binding.mapView.moveCameraTo(viewModel.getSelectedDayCityCoordinate())
+                mapView.moveCameraTo(viewModel.getSelectedDayCityCoordinate())
             }
         }
     }
@@ -243,7 +295,8 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         }
 
         viewModel.displayItems.observe(this) { items ->
-            timelineAdapter.submitList(items)
+            conflictBandRevealRequested = viewModel.consumeConflictBandReveal() || conflictBandRevealRequested
+            timelineAdapter.submitList(items) { revealConflictBandIfRequested() }
             updateEmptyState(items.isEmpty() || items.all { it is TimelineDisplayItem.EmptyState })
         }
 
@@ -264,6 +317,10 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
         viewModel.cities.observe(this) { cities ->
             binding.dayFilterView.timeZoneId = cities.firstOrNull()?.timezone
+            if (cities != renderedCities) {
+                renderedCities = cities
+                binding.dayFilterView.refreshDayStates()
+            }
         }
 
         viewModel.isMapMode.observe(this) { isMapMode ->
@@ -299,6 +356,16 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         viewModel.showAddPlanSheet.observe(this) { show ->
             if (show == true) {
                 showAddPlanSheet()
+            }
+        }
+
+        viewModel.openPlanEntry.observe(this) { entry ->
+            entry ?: return@observe
+            viewModel.clearOpenPlanEntry()
+            if (isFinishing || isDestroyed) return@observe
+            when (entry) {
+                ACTimelineVM.PlanEntry.ADD_PLAN -> openAddPlanSheet()
+                ACTimelineVM.PlanEntry.SAVED_PLANS -> launchSavedPlans()
             }
         }
 
@@ -346,7 +413,7 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         }
 
         viewModel.mapRoutes.observe(this) { routes ->
-            binding.mapView.showRouteLegs(routes)
+            mapView.showRouteLegs(routes)
         }
 
         viewModel.mapBottomItems.observe(this) { items ->
@@ -392,13 +459,6 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
             }
         }
 
-        viewModel.showChangeTimePickerSegment.observe(this) { request ->
-            request?.let {
-                showSegmentChangeTimePicker(it.segment, it.segmentIndex)
-                viewModel.clearChangeTimePickerSegment()
-            }
-        }
-
         viewModel.changeTimeFinished.observe(this) { result ->
             result?.let {
                 viewModel.resetChangeTimeFinished()
@@ -429,6 +489,8 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         setupRecyclerView()
         setupMapBottomList()
         setupUI()
+        TRPPerf.mark(TRPPerf.TIMELINE_CREATED)
+        createMapAfterFirstDraw()
     }
 
     @Suppress("DEPRECATION")
@@ -650,8 +712,8 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
                 if (markerCoord != null) {
                     viewModel.selectStepOnMap(item.id)
-                    binding.mapView.selectMarker(item.id)
-                    binding.mapView.zoomToCoordinate(
+                    mapView.selectMarker(item.id)
+                    mapView.zoomToCoordinate(
                         lng = markerCoord.lng,
                         lat = markerCoord.lat,
                         zoomLevel = ACTimelineVM.STEP_MARKER_ZOOM_LEVEL
@@ -659,7 +721,7 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
                 } else {
                     mapBottomListAdapter?.selectItem(item.id)
                     viewModel.getCityCoordinate(item.cityId)?.let { cityCoord ->
-                        binding.mapView.zoomToCoordinate(
+                        mapView.zoomToCoordinate(
                             lng = cityCoord.lng,
                             lat = cityCoord.lat,
                             zoomLevel = ACTimelineVM.CITY_MARKER_ZOOM_LEVEL
@@ -706,11 +768,11 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
                                 if (!bottomItem.isSelected) {
                                     viewModel.selectStepOnMap(bottomItem.id)
 
-                                    binding.mapView.selectMarker(bottomItem.id)
+                                    mapView.selectMarker(bottomItem.id)
 
                                     val mapStep = viewModel.mapSteps.value?.find { it.poiId == bottomItem.id }
                                     mapStep?.coordinate?.let { coord ->
-                                        binding.mapView.zoomToCoordinate(
+                                        mapView.zoomToCoordinate(
                                             lng = coord.lng,
                                             lat = coord.lat,
                                             zoomLevel = ACTimelineVM.STEP_MARKER_ZOOM_LEVEL
@@ -836,12 +898,12 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
         if (isMapMode) {
             val mapSteps = viewModel.mapSteps.value
-            binding.mapView.clearMap()
+            mapView.clearMap()
             if (!mapSteps.isNullOrEmpty()) {
-                binding.mapView.showMapIcons(mapSteps)
+                mapView.showMapIcons(mapSteps)
             }
             lifecycleScope.launch {
-                binding.mapView.moveCameraTo(viewModel.getSelectedDayCityCoordinate())
+                mapView.moveCameraTo(viewModel.getSelectedDayCityCoordinate())
             }
             if (viewModel.mapBottomItems.value.isNullOrEmpty()) {
                 hideMapBottomListCompletely()
@@ -850,7 +912,7 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
                 showMapBottomList()
             }
         } else {
-            binding.mapView.clearMap()
+            mapView.clearMap()
             isBottomListVisible = false
             binding.rvMapBottomList.visibility = View.GONE
             binding.rvMapBottomList.translationY = 0f
@@ -878,10 +940,10 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
 
         viewModel.selectStepOnMap(mapStep.poiId)
 
-        binding.mapView.selectMarker(mapStep.poiId)
+        mapView.selectMarker(mapStep.poiId)
 
         mapStep.coordinate?.let { coord ->
-            binding.mapView.zoomToCoordinate(
+            mapView.zoomToCoordinate(
                 lng = coord.lng,
                 lat = coord.lat,
                 zoomLevel = ACTimelineVM.STEP_MARKER_ZOOM_LEVEL
@@ -904,11 +966,11 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         val cityStepPoints = viewModel.getStepCoordinatesForCity(mapStep.cityId)
         if (cityStepPoints.isNotEmpty()) {
             lifecycleScope.launch {
-                binding.mapView.fitCameraToPoints(cityStepPoints)
+                mapView.fitCameraToPoints(cityStepPoints)
             }
         } else {
             mapStep.coordinate?.let { coord ->
-                binding.mapView.zoomToCoordinate(
+                mapView.zoomToCoordinate(
                     lng = coord.lng,
                     lat = coord.lat,
                     zoomLevel = ACTimelineVM.CITY_MARKER_ZOOM_LEVEL
@@ -1006,14 +1068,14 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
      * Does NOT move camera - camera position is controlled by user interactions.
      */
     private fun showCityMarkersMode() {
-        binding.mapView.clearMap()
+        mapView.clearMap()
 
         viewModel.cityMarkers.value?.let { cities ->
-            binding.mapView.showMapIcons(cities)
+            mapView.showMapIcons(cities)
         }
 
         viewModel.getSelectedStepMarker()?.let { selectedStep ->
-            binding.mapView.showMapIcons(listOf(selectedStep))
+            mapView.showMapIcons(listOf(selectedStep))
         }
     }
 
@@ -1023,10 +1085,10 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
      * Does NOT move camera - camera position is controlled by user interactions.
      */
     private fun showStepMarkersMode() {
-        binding.mapView.clearMap()
+        mapView.clearMap()
 
         viewModel.mapSteps.value?.let { steps ->
-            binding.mapView.showMapIcons(steps)
+            mapView.showMapIcons(steps)
         }
     }
 
@@ -1049,6 +1111,18 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
             view = binding.fabAddPlan,
             targetMargin = safeBottomForAddFab + listExtra,
             animated = true
+        )
+        updateTimelineBottomPadding(addFabBottomMargin = safeBottomForAddFab)
+    }
+
+    /** Lets the last timeline card scroll clear of the stacked add-plan and map FABs. */
+    private fun updateTimelineBottomPadding(addFabBottomMargin: Int) {
+        val mapFabBottomMargin =
+            (binding.fabMap.layoutParams as? ViewGroup.MarginLayoutParams)?.bottomMargin ?: 0
+        val fabStackHeight = addFabBottomMargin + binding.fabAddPlan.customSize +
+            mapFabBottomMargin + binding.fabMap.customSize
+        binding.rvTimeline.updatePadding(
+            bottom = maxOf(timelineInitialBottomPadding, fabStackHeight + 16.dp)
         )
     }
 
@@ -1147,6 +1221,15 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
     private fun handleExpandClick(item: TimelineDisplayItem) {
         if (item is TimelineDisplayItem.Recommendations) {
             viewModel.toggleRecommendationExpanded(item.plan.id)
+        }
+    }
+
+    /** Scrolls a newly due conflict band at the top of the committed list into view. */
+    private fun revealConflictBandIfRequested() {
+        if (!conflictBandRevealRequested) return
+        conflictBandRevealRequested = false
+        if (timelineAdapter.currentList.firstOrNull() is TimelineDisplayItem.ConflictWarning) {
+            binding.rvTimeline.scrollToPosition(0)
         }
     }
 
@@ -1296,13 +1379,17 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         val minTime = stepDay?.let {
             com.tripian.trpcore.util.CityTimeZones.minSelectableTime(it, step.poi?.cityId)
         }
+        val isUnknownDuration = startTime != null && stepDay != null &&
+            TimeSpanRule.isUnknownDuration(stepDay, step.endDateTimes.toDate())
 
         val timeSelectionSheet = TimeSelectionBottomSheet.newInstance(
             startTime = startTime,
-            endTime = endTime,
+            endTime = endTime.takeUnless { isUnknownDuration },
+            allowMissingEndTime = isUnknownDuration,
             minTime = minTime,
             openingHours = step.poi?.hours,
-            selectedDay = stepDay
+            selectedDay = stepDay,
+            timeZoneId = com.tripian.trpcore.util.CityTimeZones.timezoneFor(step.poi?.cityId)
         )
 
         timeSelectionSheet.setOnTimeSelectedListener { newStartTime, newEndTime ->
@@ -1323,53 +1410,6 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         }
 
         timeSelectionSheet.show(supportFragmentManager, TimeSelectionBottomSheet.TAG)
-    }
-
-    /**
-     * Shows the time picker for a top-level segment (reserved/flexible activity).
-     * The segment carries "yyyy-MM-dd HH:mm" datetimes; we only edit the HH:mm part.
-     */
-    private fun showSegmentChangeTimePicker(
-        segment: com.tripian.one.api.timeline.model.TimelineSegment,
-        segmentIndex: Int
-    ) {
-        fun timePart(dt: String?): String? =
-            if (dt != null && dt.length >= 16) dt.substring(11, 16) else null
-
-        val startTime = timePart(segment.startDate)
-            ?: timePart(segment.additionalData?.startDatetime)
-        val endTime = timePart(segment.endDate)
-            ?: timePart(segment.additionalData?.endDatetime)
-
-        val segmentDay = (segment.startDate ?: segment.additionalData?.startDatetime).toDate()
-        val minTime = segmentDay?.let {
-            com.tripian.trpcore.util.CityTimeZones.minSelectableTime(it, segment.cityId?.takeIf { c -> c > 0 })
-        }
-
-        val sheet = TimeSelectionBottomSheet.newInstance(
-            startTime = startTime,
-            endTime = endTime,
-            minTime = minTime
-        )
-
-        sheet.setOnTimeSelectedListener { newStartTime, newEndTime ->
-            sheet.showInSheetLoadingOverlay(
-                LanguageConst.LOADING_TEXT_CHANGING_TIME, "Changing time"
-            )
-            viewModel.updateSegmentTime(
-                segment, segmentIndex, newStartTime, newEndTime,
-                useInlineLoader = true,
-                onInlineResult = { success ->
-                    if (success) {
-                        sheet.dismiss()
-                    } else {
-                        sheet.hideInSheetLoadingOverlay()
-                    }
-                }
-            )
-        }
-
-        sheet.show(supportFragmentManager, TimeSelectionBottomSheet.TAG)
     }
 
     /**
@@ -1399,6 +1439,12 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
     // =====================
 
     private fun openSavedPlans() {
+        if (viewModel.getFilteredFavorites().isEmpty()) return
+        if (!viewModel.requestPlanEntry(ACTimelineVM.PlanEntry.SAVED_PLANS)) return
+        launchSavedPlans()
+    }
+
+    private fun launchSavedPlans() {
         val filteredFavorites = viewModel.getFilteredFavorites()
         if (filteredFavorites.isEmpty()) return
 
@@ -1412,7 +1458,8 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
             tripHash = viewModel.tripHash,
             availableDays = availableDays,
             cityNameToIdMap = cityMap,
-            plannedActivityIdsByDay = viewModel.plannedActivityIdsByDay()
+            plannedActivityIdsByDay = viewModel.plannedActivityIdsByDay(),
+            cities = viewModel.cities.value.orEmpty()
         )
         savedPlansLauncher.launch(intent)
     }
@@ -1428,6 +1475,11 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
     }
 
     private fun showAddPlanSheet() {
+        if (!viewModel.requestPlanEntry(ACTimelineVM.PlanEntry.ADD_PLAN)) return
+        openAddPlanSheet()
+    }
+
+    private fun openAddPlanSheet() {
         addPlanSheet = AddPlanContainerBottomSheet.newInstance(
             availableDays = viewModel.availableDays.value ?: emptyList(),
             cities = viewModel.cities.value ?: emptyList(),
@@ -1437,8 +1489,10 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
             bookedActivities = viewModel.getBookedActivities(),
             plannedActivityIdsByDay = viewModel.plannedActivityIdsByDay(),
             plannedPoiIdsByDay = viewModel.plannedPoiIdsByDay(),
+            plannedTimeSlotsByDay = viewModel.plannedTimeSlotsByDay(),
             tripWideExcludedActivityIds = viewModel.tripWideExcludedActivityIds(),
-            defaultTravelers = viewModel.defaultTravelerCount()
+            defaultTravelers = viewModel.defaultTravelerCount(),
+            dayTimeZones = viewModel.timeZoneIdsByDay()
         )
 
         addPlanSheet?.setOnAddPlanCompleteListener { data ->
@@ -1560,10 +1614,22 @@ class ACTimeline : BaseActivity<ActivityTimelineBinding, ACTimelineVM>() {
         private const val EXTRA_TRIP_HASH = "tripHash"
         private const val MAP_EMPTY_CLICK_DEBOUNCE_MS = 400L
 
-        fun newIntent(context: Context, tripHash: String, uniqueId: String? = null): Intent {
+        fun newIntent(context: Context, tripHash: String, uniqueId: String? = null): Intent =
+            newIntent(context, tripHash, uniqueId, appLanguage = null, appCurrency = null)
+
+        /** Same as [newIntent], also carrying the host's language and currency when given. */
+        fun newIntent(
+            context: Context,
+            tripHash: String,
+            uniqueId: String?,
+            appLanguage: String?,
+            appCurrency: String?
+        ): Intent {
             return Intent(context, ACTimeline::class.java).apply {
                 putExtra(EXTRA_TRIP_HASH, tripHash)
                 if (!uniqueId.isNullOrEmpty()) putExtra(TRPCore.EXTRA_UNIQUE_ID, uniqueId)
+                if (!appLanguage.isNullOrEmpty()) putExtra(TRPCore.EXTRA_APP_LANGUAGE, appLanguage)
+                if (!appCurrency.isNullOrEmpty()) putExtra(TRPCore.EXTRA_APP_CURRENCY, appCurrency)
             }
         }
     }

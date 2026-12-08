@@ -15,8 +15,15 @@ import com.tripian.trpcore.ui.timeline.common.ActivityCardViewHolder
 class AdapterActivityListing(
     private val getLanguage: (String) -> String,
     private val onAddClicked: (TourProduct) -> Unit,
-    private val onItemClicked: ((TourProduct) -> Unit)? = null
+    private val onItemClicked: ((TourProduct) -> Unit)? = null,
+    private val isAdded: (TourProduct) -> Boolean = { false },
+    private val addedLabel: () -> String = { "" }
 ) : ListAdapter<TourProduct, ActivityCardViewHolder>(ActivityDiffCallback()) {
+
+    /** Re-binds the visible rows so the "Added" badge reflects the latest plan. */
+    fun refreshAddedState() {
+        notifyItemRangeChanged(0, itemCount)
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ActivityCardViewHolder {
         return ActivityCardViewHolder.create(
@@ -38,6 +45,7 @@ class AdapterActivityListing(
     override fun onBindViewHolder(holder: ActivityCardViewHolder, position: Int) {
         val tour = getItem(position)
         holder.bind(ActivityCardData.fromTourProduct(tour))
+        holder.bindAddedState(isAdded(tour), addedLabel())
     }
 
     class ActivityDiffCallback : DiffUtil.ItemCallback<TourProduct>() {

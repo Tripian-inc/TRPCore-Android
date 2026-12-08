@@ -7,6 +7,7 @@ import com.tripian.one.api.cities.model.City
 import com.tripian.one.api.pois.model.Coordinate
 import com.tripian.one.api.timeline.model.TimelineSegment
 import com.tripian.one.api.trip.model.Accommodation
+import com.tripian.trpcore.base.ApiErrorMapper
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.domain.FetchPlace
 import com.tripian.trpcore.domain.SearchAddress
@@ -257,8 +258,7 @@ class ACStartingPointSelectionVM @Inject constructor(
                 }
                 .onFailure { t ->
                     _isLoading.value = false
-                    val msg = (t as? com.tripian.trpcore.repository.base.ErrorModel)?.errorDesc ?: t.message
-                    showAlert(AlertType.ERROR, msg)
+                    showAlert(AlertType.ERROR, getLanguageForKey(ApiErrorMapper.userMessageKey(t)))
                 }
         }
     }

@@ -176,6 +176,65 @@ class SegmentTimeRangeAdjustmentTest {
     }
 
     @Test
+    fun `test stepWindow with end equal to start stays on the same day`() {
+        val window = SegmentTimeRangeAdjustment.stepWindow("2024-05-01", "23:30", "23:30")
+        assertEquals(SegmentTimeRange("2024-05-01 23:30", "2024-05-01 23:30"), window)
+    }
+
+    @Test
+    fun `test fittedRange moves a point segment with a point step holding only that step`() {
+        val range = SegmentTimeRangeAdjustment.fittedRange(
+            "2024-05-01 09:00", "2024-05-01 09:00", "2024-05-01 10:00", "2024-05-01 10:00", true
+        )
+        assertEquals(SegmentTimeRange("2024-05-01 10:00", "2024-05-01 10:00"), range)
+    }
+
+    @Test
+    fun `test fittedRange moves a segment without end and keeps its seconds format`() {
+        val range = SegmentTimeRangeAdjustment.fittedRange(
+            "2024-05-01 09:00:00", null, "2024-05-01 10:00", "2024-05-01 10:00", true
+        )
+        assertEquals(SegmentTimeRange("2024-05-01 10:00:00", "2024-05-01 10:00:00"), range)
+    }
+
+    @Test
+    fun `test fittedRange returns null when point segment already equals point step`() {
+        val range = SegmentTimeRangeAdjustment.fittedRange(
+            "2024-05-01 10:00", "2024-05-01 10:00", "2024-05-01 10:00", "2024-05-01 10:00", true
+        )
+        assertNull(range)
+    }
+
+    @Test
+    fun `test fittedRange falls back to widen when segment holds several steps`() {
+        val range = SegmentTimeRangeAdjustment.fittedRange(
+            "2024-05-01 09:00", "2024-05-01 09:00", "2024-05-01 10:00", "2024-05-01 10:00", false
+        )
+        assertEquals(SegmentTimeRange("2024-05-01 09:00", "2024-05-01 10:00"), range)
+    }
+
+    @Test
+    fun `test fittedRange falls back to widen when segment is a span`() {
+        val range = SegmentTimeRangeAdjustment.fittedRange(
+            "2024-05-01 09:00", "2024-05-01 11:00", "2024-05-01 12:00", "2024-05-01 12:00", true
+        )
+        assertEquals(SegmentTimeRange("2024-05-01 09:00", "2024-05-01 12:00"), range)
+    }
+
+    @Test
+    fun `test fittedRange falls back to widen when step is a span`() {
+        val range = SegmentTimeRangeAdjustment.fittedRange(
+            "2024-05-01 09:00", "2024-05-01 09:00", "2024-05-01 09:00", "2024-05-01 10:00", true
+        )
+        assertEquals(SegmentTimeRange("2024-05-01 09:00", "2024-05-01 10:00"), range)
+    }
+
+    @Test
+    fun `test fittedRange returns null for unparseable input`() {
+        assertNull(SegmentTimeRangeAdjustment.fittedRange("x", null, "2024-05-01 10:00", "2024-05-01 10:00", true))
+    }
+
+    @Test
     fun `test datePartOf extracts date from datetime with space separator success`() {
         assertEquals("2024-05-01", SegmentTimeRangeAdjustment.datePartOf("2024-05-01 09:00"))
     }

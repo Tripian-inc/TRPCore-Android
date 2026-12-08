@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.text.TextUtils
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.domain.model.OpenHour
+import com.tripian.trpcore.util.CityTimeZones
 import com.tripian.trpcore.util.extensions.DayOfWeek.values
 import java.text.DateFormat
 import java.text.ParseException
@@ -244,6 +245,17 @@ fun resolveFlexibleWindow(dateStr: String): Pair<String, String> {
         "00:00" to "23:59"
     }
 }
+
+/**
+ * [resolveFlexibleWindow] judged against the current day of [timeZoneId] (the city's
+ * clock); a null or blank zone uses the device zone.
+ */
+fun resolveFlexibleWindow(dateStr: String, timeZoneId: String?): Pair<String, String> =
+    flexibleWindowFor(CityTimeZones.isApiDateToday(dateStr, CityTimeZones.nowInZone(timeZoneId)))
+
+/** Flexible window for a day that is, or is not, the current day. */
+fun flexibleWindowFor(isToday: Boolean): Pair<String, String> =
+    if (isToday) "23:59" to "23:59" else "00:00" to "23:59"
 
 fun afterToday(): String {
     val format: DateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.forLanguageTag(appLanguage))

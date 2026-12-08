@@ -23,8 +23,15 @@ import java.util.Locale
 class AdapterPOIListing(
     private val getLanguage: (String) -> String,
     private val onAddClicked: (Poi) -> Unit,
-    private val onItemClicked: ((Poi) -> Unit)? = null
+    private val onItemClicked: ((Poi) -> Unit)? = null,
+    private val isAdded: (Poi) -> Boolean = { false },
+    private val addedLabel: () -> String = { "" }
 ) : ListAdapter<Poi, AdapterPOIListing.POIViewHolder>(POIDiffCallback()) {
+
+    /** Re-binds the visible rows so the "Added" badge reflects the latest plan. */
+    fun refreshAddedState() {
+        notifyItemRangeChanged(0, itemCount)
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): POIViewHolder {
         val binding = ItemPoiListingBinding.inflate(
@@ -75,6 +82,9 @@ class AdapterPOIListing(
             } else {
                 binding.llRatingRow.visibility = View.GONE
             }
+
+            binding.tvAddedBadge.text = addedLabel()
+            binding.tvAddedBadge.visibility = if (isAdded(poi)) View.VISIBLE else View.GONE
 
             binding.btnAdd.setOnClickListener {
                 onAddClicked(poi)

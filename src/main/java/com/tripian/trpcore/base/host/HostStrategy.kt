@@ -8,6 +8,7 @@ import com.tripian.trpcore.R
 import com.tripian.trpcore.domain.model.itinerary.ItineraryWithActivities
 import com.tripian.trpcore.domain.model.itinerary.SegmentActivityItem
 import com.tripian.trpcore.domain.model.itinerary.SegmentFavoriteItem
+import com.tripian.trpcore.util.FormatUtils
 import com.tripian.trpcore.util.Preferences
 
 /**
@@ -152,4 +153,39 @@ open class HostStrategy {
      * smart-recommendations card per itinerary segment. Default: false → card layout.
      */
     open fun usesFlatTimeline(): Boolean = false
+
+    /**
+     * Currency code used when a displayed price or the timeline start has no currency
+     * of its own. Default: always "EUR", regardless of [sdkCurrency].
+     */
+    open fun fallbackCurrency(sdkCurrency: String): String = "EUR"
+
+    /**
+     * Price text shown on timeline and activity cards. [currency] is the price's
+     * own code; blank or null falls back to [fallbackCurrency]. Default: two decimals
+     * with a comma separator and the symbol from [FormatUtils.formatPriceWithCurrency].
+     */
+    open fun formatPrice(price: Double, currency: String?, sdkCurrency: String): String =
+        FormatUtils.formatPriceWithCurrency(price, currency?.takeIf { it.isNotBlank() } ?: fallbackCurrency(sdkCurrency))
+
+    /**
+     * Price-range label on the activity filter screen. Default: the whole amount
+     * with the currency symbol, EUR as a suffix and other symbols as a prefix;
+     * [sdkCurrency] is not used.
+     */
+    open fun formatFilterPrice(price: Float, currency: String, sdkCurrency: String): String {
+        val priceInt = price.toInt()
+        val symbol = when (currency.uppercase()) {
+            "EUR" -> "€"
+            "USD" -> "$"
+            "GBP" -> "£"
+            "TRY" -> "₺"
+            else -> currency
+        }
+        return if (currency.uppercase() == "EUR") {
+            "$priceInt$symbol"
+        } else {
+            "$symbol$priceInt"
+        }
+    }
 }

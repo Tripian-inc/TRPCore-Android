@@ -8,6 +8,7 @@ import com.tripian.one.api.timeline.model.TimelinePlan
 import com.tripian.one.api.timeline.model.TimelineSegment
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.domain.model.timeline.FlatRouteChain
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
 import com.tripian.trpcore.domain.model.timeline.StepRouteInfo
 import com.tripian.trpcore.domain.model.timeline.TimelineDisplayItem
 import com.tripian.trpcore.domain.model.timeline.hasNoLocation
@@ -19,6 +20,7 @@ import com.tripian.trpcore.domain.model.timeline.toApiDateString
 import com.tripian.trpcore.domain.model.timeline.toDate
 import com.tripian.trpcore.repository.TripRepository
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TimeSpanRule
 import com.tripian.trpcore.util.extensions.isFlexibleActivity
 import java.util.Date
 import javax.inject.Inject
@@ -62,6 +64,74 @@ class TimelineDisplayItemBuilder @Inject constructor(
             groupItemsByCity(withConflicts, collapsedSectionCityIds)
         }
     }
+
+    /**
+     * The items of [date] with conflicts stamped by the same rule as [build], before city
+     * grouping, so collapsed sections do not hide any of them.
+     */
+    fun conflictStampedItems(
+        timeline: Timeline,
+        date: Date,
+        cities: List<City>,
+        hiddenSegmentIndices: Set<Int> = emptySet()
+    ): List<TimelineDisplayItem> =
+        detectTimeConflicts(generateForDay(timeline, date, cities, "", hiddenSegmentIndices))
+
+    /**
+     * The timed plans of [date] that take part in conflict detection, selected by the same
+     * rule as the "Time overlap" label, for the add-time schedule check.
+     */
+    fun plannedTimeSlots(
+        timeline: Timeline,
+        date: Date,
+        cities: List<City>,
+        hiddenSegmentIndices: Set<Int> = emptySet()
+    ): List<PlannedTimeSlot> {
+        val items = generateForDay(timeline, date, cities, "", hiddenSegmentIndices)
+        return collectTimeRanges(items).mapNotNull { range ->
+            items.getOrNull(range.itemIndex)?.let { item -> toPlannedTimeSlot(range, item) }
+        }
+    }
+
+    private fun toPlannedTimeSlot(range: TimeRange, item: TimelineDisplayItem): PlannedTimeSlot? =
+        when (item) {
+            is TimelineDisplayItem.BookedActivity -> PlannedTimeSlot(
+                id = "segment-${item.segmentIndex ?: range.itemIndex}",
+                title = item.title,
+                start = range.startTime,
+                end = range.endTime,
+                coordinate = item.routeWaypoint()?.coordinate
+            )
+
+            is TimelineDisplayItem.ManualPoi -> PlannedTimeSlot(
+                id = "step-${item.step.id}",
+                title = item.title,
+                start = range.startTime,
+                end = range.endTime,
+                coordinate = item.routeWaypoint()?.coordinate
+            )
+
+            is TimelineDisplayItem.PlanStep -> PlannedTimeSlot(
+                id = "step-${range.stepId ?: item.step.id}",
+                title = item.step.poi?.name.orEmpty(),
+                start = range.startTime,
+                end = range.endTime,
+                coordinate = item.routeWaypoint()?.coordinate
+            )
+
+            is TimelineDisplayItem.Recommendations ->
+                item.steps.firstOrNull { it.id == range.stepId }?.let { step ->
+                    PlannedTimeSlot(
+                        id = "step-${step.id}",
+                        title = step.poi?.name.orEmpty(),
+                        start = range.startTime,
+                        end = range.endTime,
+                        coordinate = step.poi?.coordinate?.takeUnless { it.isMissingOrZero() }
+                    )
+                }
+
+            else -> null
+        }
 
     private val usesFlatTimeline: Boolean
         get() = TRPCore.host.usesFlatTimeline()
@@ -325,7 +395,7 @@ class TimelineDisplayItemBuilder @Inject constructor(
                 is TimelineDisplayItem.BookedActivity -> {
                     if (item.isTimePending) return@forEachIndexed
                     val startTime = item.startDateTime?.toDate()
-                    val endTime = item.endDateTime?.toDate()
+                    val endTime = startTime?.let { TimeSpanRule.endOrStart(it, item.endDateTime?.toDate()) }
                     if (startTime != null && endTime != null && !spansFullDay(startTime, endTime)) {
                         timeRanges.add(
                             TimeRange(
@@ -342,7 +412,7 @@ class TimelineDisplayItemBuilder @Inject constructor(
 
                 is TimelineDisplayItem.ManualPoi -> {
                     val startTime = item.startTime
-                    val endTime = item.endTime
+                    val endTime = startTime?.let { TimeSpanRule.endOrStart(it, item.endTime) }
                     if (startTime != null && endTime != null && !spansFullDay(startTime, endTime)) {
                         timeRanges.add(
                             TimeRange(
@@ -359,7 +429,7 @@ class TimelineDisplayItemBuilder @Inject constructor(
 
                 is TimelineDisplayItem.PlanStep -> {
                     val startTime = item.startTime
-                    val endTime = item.endTime
+                    val endTime = startTime?.let { TimeSpanRule.endOrStart(it, item.endTime) }
                     if (startTime != null && endTime != null && !spansFullDay(startTime, endTime)) {
                         timeRanges.add(
                             TimeRange(
@@ -378,7 +448,7 @@ class TimelineDisplayItemBuilder @Inject constructor(
                 is TimelineDisplayItem.Recommendations -> {
                     item.steps.forEach { step ->
                         val startTime = step.startDateTimes?.toDate()
-                        val endTime = step.endDateTimes?.toDate()
+                        val endTime = startTime?.let { TimeSpanRule.endOrStart(it, step.endDateTimes?.toDate()) }
                         if (startTime != null && endTime != null && step.id != null &&
                             !spansFullDay(startTime, endTime)
                         ) {
@@ -490,7 +560,7 @@ class TimelineDisplayItemBuilder @Inject constructor(
             for (j in (i + 1) until timeRanges.size) {
                 val r1 = timeRanges[i]
                 val r2 = timeRanges[j]
-                if (r1.startTime.before(r2.endTime) && r2.startTime.before(r1.endTime)) {
+                if (TimeSpanRule.overlaps(r1.startTime, r1.endTime, r2.startTime, r2.endTime)) {
                     twoWayConflicts.add(Pair(i, j))
                 }
             }

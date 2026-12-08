@@ -17,7 +17,8 @@ import javax.inject.Inject
  * after the segment was created with a pending slot). Only the time fields are
  * edited; the segment keeps its index, city and the rest of its payload. Each
  * segment is re-timed from the item [BookedActivityPairing] pairs it with, so two
- * bookings of the same product never share one time.
+ * bookings of the same product never share one time. An item whose product lookup
+ * failed this open carries fallback times and is left untouched.
  */
 class SyncBookedActivityTimesUseCase @Inject constructor(
     private val repository: TimelineRepository
@@ -34,6 +35,7 @@ class SyncBookedActivityTimesUseCase @Inject constructor(
     override suspend fun execute(params: Params): Result {
         val segments = params.timeline.tripProfile?.segments ?: return Result(mutated = false)
         val matches = BookedActivityPairing.plan(params.itinerary.tripItems, segments).booked.pairs
+            .filterNot { it.item.productLookupFailed }
         if (matches.isEmpty()) return Result(mutated = false)
 
         var mutated = false

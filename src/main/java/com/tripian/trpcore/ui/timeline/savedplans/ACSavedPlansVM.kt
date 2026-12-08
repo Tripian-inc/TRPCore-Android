@@ -2,20 +2,26 @@ package com.tripian.trpcore.ui.timeline.savedplans
 
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
+import com.tripian.one.api.cities.model.City
 import com.tripian.trpcore.analytics.TRPAnalytics
 import com.tripian.trpcore.analytics.TRPAnalyticsEvent
 import com.tripian.trpcore.analytics.TRPAnalyticsItemType
 import com.tripian.trpcore.analytics.TRPAnalyticsParam
 import com.tripian.trpcore.analytics.TRPAnalyticsScreen
+import com.tripian.trpcore.base.ApiErrorMapper
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.domain.model.itinerary.SegmentFavoriteItem
+import com.tripian.trpcore.domain.model.timeline.AddPlanTimeRules
 import com.tripian.trpcore.domain.usecase.timeline.CreateReservedActivityFromFavoriteUseCase
+import com.tripian.trpcore.domain.usecase.timeline.ReservedActivityDuration
 import com.tripian.trpcore.domain.usecase.timeline.WaitForGenerationUseCase
-import com.tripian.trpcore.repository.base.ErrorModel
+import com.tripian.trpcore.ui.timeline.addplan.TimePickerHints
 import com.tripian.trpcore.util.AlertType
+import com.tripian.trpcore.util.CityTimeZones
 import com.tripian.trpcore.util.LanguageConst
 import com.tripian.trpcore.util.Preferences
+import com.tripian.trpcore.util.DeletedActivitiesStore
 import com.tripian.trpcore.util.RemovedFavoritesStore
 import com.tripian.trpcore.util.extensions.cityNameKey
 import androidx.lifecycle.viewModelScope
@@ -89,8 +95,10 @@ class ACSavedPlansVM @Inject constructor(
         tripHash: String,
         availableDays: List<Date>,
         cityNameToIdMap: Map<String, Int> = emptyMap(),
-        plannedActivityIdsByDay: Map<String, List<String>> = emptyMap()
+        plannedActivityIdsByDay: Map<String, List<String>> = emptyMap(),
+        cities: List<City> = emptyList()
     ) {
+        CityTimeZones.register(cities)
         this.favorites = favorites
         this.tripHash = tripHash
         this.availableDays = availableDays
@@ -177,6 +185,7 @@ class ACSavedPlansVM @Inject constructor(
     /**
      * Creates a reserved activity segment when the user selects a time in the bottom sheet.
      * For flexible favorites the time window is resolved by the use case, so start/end are sent as null.
+     * A fixed start that has already passed in the favorite's city is rejected without a request.
      */
     fun createReservedActivitySegment(
         selectedDate: Date,
@@ -190,12 +199,23 @@ class ACSavedPlansVM @Inject constructor(
         val resolvedEndTime = if (isFlexible) {
             null
         } else {
-            endTime ?: calculateEndTime(startTime, favorite.duration)
+            endTime ?: startTime?.let { ReservedActivityDuration.endTime(it, favorite.duration) }
         }
         val resolvedStartTime = if (isFlexible) null else startTime
 
         val resolvedCityId = favorite.cityId?.takeIf { it > 0 }
             ?: getResolvedCityId(favorite.cityName)
+
+        if (!isFlexible && AddPlanTimeRules.isStartInPast(
+                selectedDate,
+                resolvedStartTime ?: CreateReservedActivityFromFavoriteUseCase.DEFAULT_START_TIME,
+                CityTimeZones.nowForCity(resolvedCityId)
+            )
+        ) {
+            _segmentCreationFailed.value = true
+            showAlert(AlertType.ERROR, TimePickerHints.pastTimesUnavailableText())
+            return
+        }
 
         viewModelScope.launch {
             runCatching {
@@ -221,12 +241,12 @@ class ACSavedPlansVM @Inject constructor(
                             TRPAnalyticsParam.TIME to resolvedStartTime
                         ) + favoriteParams(favorite)
                     )
+                    DeletedActivitiesStore.removeDeleted(preferences, tripHash, favorite.activityId)
                     waitForSegmentGeneration()
                 }
-                .onFailure { t ->
-                    val msg = (t as? ErrorModel)?.errorDesc ?: t.message
+                .onFailure {
                     _segmentCreationFailed.value = true
-                    showAlert(AlertType.ERROR, msg ?: getLanguageForKey(LanguageConst.COMMON_ERROR))
+                    showAlert(AlertType.ERROR, getLanguageForKey(ApiErrorMapper.userMessageKey(it)))
                 }
         }
     }
@@ -252,27 +272,6 @@ class ACSavedPlansVM @Inject constructor(
         val added = pendingFavorite ?: return
         favorites = favorites.filterNot { it.activityId == added.activityId }
         processAndDisplayItems()
-    }
-
-    /**
-     * Calculate end time from start time and duration
-     */
-    private fun calculateEndTime(startTime: String?, duration: Double?): String? {
-        if (startTime == null || duration == null || duration <= 0) return null
-
-        try {
-            val parts = startTime.split(":")
-            val startHour = parts[0].toInt()
-            val startMinute = parts[1].toInt()
-
-            val totalMinutes = startHour * 60 + startMinute + duration.toInt()
-            val endHour = (totalMinutes / 60) % 24
-            val endMinute = totalMinutes % 60
-
-            return String.format("%02d:%02d", endHour, endMinute)
-        } catch (e: Exception) {
-            return null
-        }
     }
 
     /**

@@ -2,8 +2,8 @@
 <selector xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:state_selected="true">
         <shape android:shape="rectangle">
-            <solid android:color="@android:color/white"/>
-            <stroke android:width="1.5dp" android:color="#333333"/>
+            <solid android:color="@color/trp_addplan_category_selected_bg"/>
+            <stroke android:width="1.5dp" android:color="@color/trp_addplan_category_selected_border"/>
             <corners android:radius="8dp"/>
         </shape>
     </item>

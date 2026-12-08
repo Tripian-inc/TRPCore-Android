@@ -7,7 +7,6 @@ import com.bumptech.glide.Glide
 import com.tripian.trpcore.R
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.IncludeNoLocationBadgeBinding
-import com.tripian.trpcore.util.FormatUtils
 import com.tripian.trpcore.util.LanguageConst
 
 /** Resolve a localized string for a language key (falls back to the key itself). */
@@ -27,8 +26,6 @@ internal fun String.languageValue(): String =
  */
 internal object TimelineCellBinder {
 
-    private const val DEFAULT_CURRENCY = "EUR"
-
     /**
      * Single source of truth for the activity price row. The tour API omits the
      * price field on free products instead of sending zero, so a missing or
@@ -42,17 +39,14 @@ internal object TimelineCellBinder {
         currency: String?
     ) {
         priceRow.visibility = View.VISIBLE
-        if (price == null || price <= 0.0) {
+        if (price == null || !price.isFinite() || price <= 0.0) {
             fromLabel.visibility = View.GONE
             priceView.text = LanguageConst.FREE.languageValue()
             return
         }
         fromLabel.visibility = View.VISIBLE
         fromLabel.text = LanguageConst.FROM.languageValue() + " "
-        priceView.text = FormatUtils.formatPriceWithCurrency(
-            price,
-            currency?.takeIf { it.isNotBlank() } ?: DEFAULT_CURRENCY
-        )
+        priceView.text = TRPCore.host.formatPrice(price, currency, TRPCore.core.getCurrentCurrency())
     }
 
     /** Activity image; the no-image / load-error fallback is the host's (HostStrategy.activityImageFallback). */

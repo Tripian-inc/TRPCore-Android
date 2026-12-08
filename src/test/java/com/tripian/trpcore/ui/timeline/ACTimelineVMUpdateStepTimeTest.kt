@@ -16,6 +16,7 @@ import com.tripian.trpcore.domain.usecase.timeline.DeleteSegmentUseCase
 import com.tripian.trpcore.domain.usecase.timeline.DeleteStepUseCase
 import com.tripian.trpcore.domain.usecase.timeline.FetchTimelineUseCase
 import com.tripian.trpcore.domain.usecase.timeline.GetTimelineStepRoutesUseCase
+import com.tripian.trpcore.domain.usecase.timeline.ReservedActivityDuration
 import com.tripian.trpcore.domain.usecase.timeline.ResolveCitiesUseCase
 import com.tripian.trpcore.domain.usecase.timeline.UpdateSegmentTimeUseCase
 import com.tripian.trpcore.domain.usecase.timeline.UpdateStepTimeUseCase
@@ -32,6 +33,7 @@ import com.tripian.trpcore.repository.TripRepository
 import com.tripian.trpcore.repository.MiscRepository
 import com.tripian.trpcore.ui.timeline.mapper.MapItemMapper
 import com.tripian.trpcore.ui.timeline.mapper.TimelineDisplayItemBuilder
+import com.tripian.trpcore.util.LanguageConst
 import com.tripian.trpcore.util.Preferences
 import com.tripian.trpcore.util.Strings
 import io.mockk.coEvery
@@ -60,6 +62,11 @@ import org.junit.Test
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ACTimelineVMUpdateStepTimeTest {
+
+    private companion object {
+        const val GENERIC_ERROR = "generic error"
+        const val NO_NETWORK_ERROR = "no network"
+    }
 
     private val updateStepTimeUseCase: UpdateStepTimeUseCase = mockk(relaxed = true)
     private val updateSegmentTimeUseCase: UpdateSegmentTimeUseCase = mockk(relaxed = true)
@@ -134,7 +141,10 @@ class ACTimelineVMUpdateStepTimeTest {
             displayItemBuilder = mockk<TimelineDisplayItemBuilder>(relaxed = true)
         )
         vm.strings = mockk<Strings>(relaxed = true)
-        vm.miscRepository = mockk<MiscRepository>(relaxed = true)
+        vm.miscRepository = mockk<MiscRepository>(relaxed = true).also {
+            every { it.getLanguageValueForKey(LanguageConst.COMMON_ERROR) } returns GENERIC_ERROR
+            every { it.getLanguageValueForKey(LanguageConst.NO_NETWORK) } returns NO_NETWORK_ERROR
+        }
         return vm
     }
 
@@ -292,7 +302,7 @@ class ACTimelineVMUpdateStepTimeTest {
         vm.updateStepTime(stepId, "07:00", "11:00")
 
         coVerify(exactly = 0) { updateStepTimeUseCase(any()) }
-        assertEquals("segment update failed", vm.error.value)
+        assertEquals(GENERIC_ERROR, vm.error.value)
     }
 
     @Test
@@ -307,7 +317,7 @@ class ACTimelineVMUpdateStepTimeTest {
 
         coVerify(exactly = 1) { updateSegmentTimeUseCase(any()) }
         coVerify(exactly = 1) { fetchTimelineUseCase(any()) }
-        assertEquals("step update failed", vm.error.value)
+        assertEquals(GENERIC_ERROR, vm.error.value)
     }
 
     @Test
@@ -320,7 +330,7 @@ class ACTimelineVMUpdateStepTimeTest {
         vm.updateStepTime(stepId, "10:30", "11:30")
 
         coVerify(exactly = 0) { fetchTimelineUseCase(any()) }
-        assertEquals("step update failed", vm.error.value)
+        assertEquals(GENERIC_ERROR, vm.error.value)
     }
 
     @Test
@@ -356,6 +366,191 @@ class ACTimelineVMUpdateStepTimeTest {
         assertEquals("2024-05-01 18:00", segment.endDate)
         val step = timeline.plans!!.first().steps!!.first()
         assertEquals("2024-05-01 10:00", step.startDateTimes)
-        assertEquals("step update failed", vm.error.value)
+        assertEquals(GENERIC_ERROR, vm.error.value)
+    }
+
+    @Test
+    fun `test updateStepTime reports no network text when step update fails with connect exception`() = runTest {
+        val vm = vm()
+        val timeline = timelineWithStep(segment(), "2024-05-01 10:00", "2024-05-01 11:00")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } throws java.net.ConnectException("refused")
+
+        vm.updateStepTime(stepId, "10:30", "11:30")
+
+        assertEquals(NO_NETWORK_ERROR, vm.error.value)
+    }
+
+    @Test
+    fun `test updateStepTime with null end keeps the known duration of the step`() = runTest {
+        val vm = vm()
+        val timeline = timelineWithStep(segment(), "2024-05-01 10:00", "2024-05-01 11:00")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { fetchTimelineUseCase(any()) } returns timeline
+
+        vm.updateStepTime(stepId, "10:00", null)
+
+        coVerify(exactly = 1) {
+            updateStepTimeUseCase(
+                withArg { params ->
+                    assertEquals(stepId, params.stepId)
+                    assertEquals("10:00", params.startTime)
+                    assertEquals("11:00", params.endTime)
+                }
+            )
+        }
+    }
+
+    @Test
+    fun `test updateStepTime with null end keeps a known duration and applies it locally`() = runTest {
+        val vm = vm()
+        val timeline = timelineWithStep(segment(), "2024-05-01 10:00", "2024-05-01 11:30")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } returns TimelineStep()
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+
+        vm.updateStepTime(stepId, "11:00", null)
+
+        coVerify(exactly = 1) {
+            updateStepTimeUseCase(
+                withArg { params ->
+                    assertEquals("11:00", params.startTime)
+                    assertEquals("12:30", params.endTime)
+                }
+            )
+        }
+        coVerify(exactly = 0) { updateSegmentTimeUseCase(any()) }
+        val step = timeline.plans!!.first().steps!!.first()
+        assertEquals("2024-05-01 11:00", step.startDateTimes)
+        assertEquals("2024-05-01 12:30", step.endDateTimes)
+    }
+
+    @Test
+    fun `test updateStepTime with null end widens the segment by the kept duration`() = runTest {
+        val vm = vm()
+        val segment = segment()
+        val timeline = timelineWithStep(segment, "2024-05-01 10:00", "2024-05-01 11:30")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } returns TimelineStep()
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+
+        vm.updateStepTime(stepId, "17:00", null)
+
+        coVerify(exactly = 1) {
+            updateSegmentTimeUseCase(
+                withArg { params ->
+                    assertEquals("09:00", params.newStartTime)
+                    assertEquals("18:30", params.newEndTime)
+                }
+            )
+        }
+        assertEquals("2024-05-01 18:30", segment.endDate)
+    }
+
+    @Test
+    fun `test updateStepTime with null end keeps a point step as a point`() = runTest {
+        val vm = vm()
+        val timeline = timelineWithStep(segment(), "2024-05-01 10:00", "2024-05-01 10:00")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } returns TimelineStep()
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+
+        vm.updateStepTime(stepId, "11:00", null)
+
+        coVerify(exactly = 1) {
+            updateStepTimeUseCase(
+                withArg { params ->
+                    assertEquals("11:00", params.startTime)
+                    assertEquals("11:00", params.endTime)
+                }
+            )
+        }
+        val step = timeline.plans!!.first().steps!!.first()
+        assertEquals("2024-05-01 11:00", step.startDateTimes)
+        assertEquals("2024-05-01 11:00", step.endDateTimes)
+    }
+
+    @Test
+    fun `test updateStepTime moves a point segment holding only that step as a point`() = runTest {
+        val vm = vm()
+        val pointSegment = segment().apply { endDate = startDate }
+        val timeline = timelineWithStep(pointSegment, "2024-05-01 09:00", "2024-05-01 09:00")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+
+        vm.updateStepTime(stepId, "10:00", null)
+
+        coVerify {
+            updateSegmentTimeUseCase(
+                withArg { params ->
+                    assertEquals("10:00", params.newStartTime)
+                    assertEquals("10:00", params.newEndTime)
+                }
+            )
+        }
+    }
+
+    @Test
+    fun `test updateStepTime with null end clamps a late moved known duration to the last minute of the same day`() = runTest {
+        val vm = vm()
+        val timeline = timelineWithStep(segment(), "2024-05-01 10:00", "2024-05-01 11:30")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } returns TimelineStep()
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+
+        vm.updateStepTime(stepId, "23:30", null)
+
+        coVerify(exactly = 1) {
+            updateStepTimeUseCase(
+                withArg { params ->
+                    assertEquals("23:30", params.startTime)
+                    assertEquals("23:59", params.endTime)
+                }
+            )
+        }
+        val step = timeline.plans!!.first().steps!!.first()
+        assertEquals("2024-05-01 23:30", step.startDateTimes)
+        assertEquals("2024-05-01 23:59", step.endDateTimes)
+    }
+
+    @Test
+    fun `test updateStepTime stores the local end on the start date when the stored end had another date`() = runTest {
+        val vm = vm()
+        val timeline = timelineWithStep(segment(), "2024-05-01 10:00", "2024-05-02 11:30")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } returns TimelineStep()
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+
+        vm.updateStepTime(stepId, "10:30", "11:30")
+
+        val step = timeline.plans!!.first().steps!!.first()
+        assertEquals("2024-05-01 10:30", step.startDateTimes)
+        assertEquals("2024-05-01 11:30", step.endDateTimes)
+    }
+
+    @Test
+    fun `test updateStepTime with sheet end for a late start keeps the end on the start date`() = runTest {
+        val vm = vm()
+        val segment = segment().apply { endDate = "2024-05-01 23:59" }
+        val timeline = timelineWithStep(segment, "2024-05-01 20:00", "2024-05-01 21:00")
+        seedTimeline(vm, timeline, "trip-1")
+        coEvery { updateStepTimeUseCase(any()) } returns TimelineStep()
+        coEvery { fetchTimelineUseCase(any()) } throws RuntimeException("offline")
+        val sheetEnd = ReservedActivityDuration.endTime("22:00", 180.0)
+
+        vm.updateStepTime(stepId, "22:00", sheetEnd)
+
+        coVerify(exactly = 1) {
+            updateStepTimeUseCase(
+                withArg { params ->
+                    assertEquals("22:00", params.startTime)
+                    assertEquals("23:59", params.endTime)
+                }
+            )
+        }
+        val step = timeline.plans!!.first().steps!!.first()
+        assertEquals("2024-05-01 22:00", step.startDateTimes)
+        assertEquals("2024-05-01 23:59", step.endDateTimes)
+        assertEquals("2024-05-01 23:59", segment.endDate)
     }
 }

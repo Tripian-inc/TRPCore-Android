@@ -9,6 +9,7 @@ import com.tripian.trpcore.databinding.ItemTimelineStepActivityBinding
 import com.tripian.trpcore.domain.model.timeline.toDate
 import com.tripian.trpcore.util.FormatUtils
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TimeSpanRule
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -79,8 +80,8 @@ class StepActivityVH(
 
         val startTime = step.startDateTimes?.toDate()
         val endTime = step.endDateTimes?.toDate()
-        if (startTime != null && endTime != null) {
-            val timeText = "${timeFormat.format(startTime)} - ${timeFormat.format(endTime)}"
+        if (startTime != null) {
+            val timeText = TimeSpanRule.label(startTime, endTime, timeFormat)
             binding.tvTime.text = when {
                 isAvailabilityExpired -> {
                     val label = getLanguage(LanguageConst.TIMELINE_LABEL_NOT_AVAILABLE)
@@ -98,9 +99,6 @@ class StepActivityVH(
                 }
                 else -> timeText
             }
-            binding.tvTime.visibility = View.VISIBLE
-        } else if (startTime != null) {
-            binding.tvTime.text = timeFormat.format(startTime)
             binding.tvTime.visibility = View.VISIBLE
         } else {
             binding.tvTime.visibility = View.GONE

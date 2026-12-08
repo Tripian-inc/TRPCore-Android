@@ -7,6 +7,7 @@ import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.ItemTimelineManualPoiBinding
 import com.tripian.trpcore.domain.model.timeline.TimelineDisplayItem
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TimeSpanRule
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -61,14 +62,11 @@ class ManualPoiVH(
 
         val startTime = item.startTime
         val endTime = item.endTime
-        if (startTime != null && endTime != null) {
-            val timeText = "${timeFormat.format(startTime)} - ${timeFormat.format(endTime)}"
+        if (startTime != null) {
+            val timeText = TimeSpanRule.label(startTime, endTime, timeFormat)
             binding.tvTime.text = statusLabel(item)?.let { label ->
                 TimeOverlapTextBuilder.build(binding.tvTime.context, timeText, label)
             } ?: timeText
-            binding.tvTime.visibility = View.VISIBLE
-        } else if (startTime != null) {
-            binding.tvTime.text = timeFormat.format(startTime)
             binding.tvTime.visibility = View.VISIBLE
         } else {
             binding.tvTime.visibility = View.GONE

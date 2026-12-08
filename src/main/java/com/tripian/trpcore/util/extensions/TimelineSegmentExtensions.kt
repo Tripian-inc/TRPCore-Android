@@ -14,9 +14,6 @@ import com.tripian.trpcore.base.TRPCore
  */
 const val MINUS_SIGN: String = "−"
 
-/** Text shown in place of a time range while the host has not assigned one yet. */
-const val PENDING_TIME_TEXT: String = "--:--"
-
 /** Duration marker of a placeholder slot (flexible reserved activity or booked activity with pending time). */
 const val PLACEHOLDER_DURATION: Double = -1.0
 
@@ -38,7 +35,7 @@ val TimelineSegment.isFlexibleActivity: Boolean
 /**
  * True when [TimelineSegment] is a booked activity whose host has not assigned a
  * time yet: segmentType "booked_activity" carrying the same placeholder slot as a
- * flexible activity. Rendered as a pending time and excluded from conflict detection.
+ * flexible activity. Shows the short "Flexible" label and is excluded from conflict detection.
  */
 val TimelineSegment.isBookedTimePending: Boolean
     get() = segmentType == SegmentType.BOOKED_ACTIVITY && hasPlaceholderTimeSlot()

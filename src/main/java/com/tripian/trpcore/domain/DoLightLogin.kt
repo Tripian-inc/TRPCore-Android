@@ -16,13 +16,12 @@ class DoLightLogin @Inject constructor(
         val uniqueId: String? = null,
     )
 
+    /** The identity a light login with [uniqueId] signs in: the given id, or the device id when empty. */
+    fun resolveUniqueId(uniqueId: String?): String =
+        if (uniqueId.isNullOrEmpty()) getDeviceId(pref) else uniqueId
+
     override suspend fun execute(params: Params): LoginResponse {
-        val resolvedUniqueId = if (params.uniqueId.isNullOrEmpty()) {
-            // nexus: send the bare deviceId — no "@tripianguest.com" suffix.
-            getDeviceId(pref)
-        } else {
-            params.uniqueId
-        }
+        val resolvedUniqueId = resolveUniqueId(params.uniqueId)
         val response = tripianUserRepository.lightLoginAsync(
             uniqueId = resolvedUniqueId,
             firstName = params.firstName,

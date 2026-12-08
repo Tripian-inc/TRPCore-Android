@@ -1,6 +1,7 @@
 package com.tripian.trpcore.ui.timeline.addplan
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.ListAdapter
@@ -40,10 +41,13 @@ class SearchResultsAdapter(
             }
         }
 
+        /** Name as laid out, with the address as a single ellipsized line below it when present. */
         fun bind(place: PlaceAutocomplete) {
             binding.ivIcon.setImageResource(R.drawable.trp_ic_location_pin)
             binding.tvName.text = place.area ?: ""
-            binding.tvLocation.text = place.address ?: ""
+            val address = place.address?.trim()?.toString().orEmpty()
+            binding.tvLocation.text = address
+            binding.tvLocation.visibility = if (address.isNotEmpty()) View.VISIBLE else View.GONE
         }
     }
 

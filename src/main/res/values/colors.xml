@@ -128,7 +128,7 @@
     <color name="trp_btn_continue_bg">@color/trp_primary</color>
     <color name="trp_btn_continue_bg_disabled">#CCCCCC</color>
     <color name="trp_neutral500">#9E9E9E</color>
-    <color name="trp_addplan_category_selected_bg">#FFEAF1</color>
+    <color name="trp_addplan_category_selected_bg">@color/trp_date_range_bg</color>
     <color name="trp_addplan_category_selected_border">@color/trp_primary</color>
     <color name="trp_bgDisabled">#CCCCCC</color>
     <color name="trp_borderActive">#8C8C8C</color>

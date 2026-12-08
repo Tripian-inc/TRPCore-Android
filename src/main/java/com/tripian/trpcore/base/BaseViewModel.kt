@@ -106,6 +106,7 @@ abstract class BaseViewModel : ViewModel(), OnBackPressListener {
         viewListener?.finishActivity()
     }
 
+    /** @param dismissed called whenever the dialog goes away, also after a button tap or the back key. */
     @kotlin.jvm.JvmOverloads
     fun showDialog(
         title: String? = getLanguageForKey(LanguageConst.WARNING),
@@ -114,10 +115,12 @@ abstract class BaseViewModel : ViewModel(), OnBackPressListener {
         negativeBtn: String? = null,
         positive: DGActionListener? = null,
         negative: DGActionListener? = null,
-        isCloseEnable: Boolean = true
+        isCloseEnable: Boolean = true,
+        dismissed: DGActionListener? = null
     ) {
         val fragment =
             FRWarning.newInstance(title, contentText, positiveBtn, negativeBtn, isCloseEnable)
+        fragment.dismissListener = dismissed
         fragment.positiveListener = object : DGActionListener {
             override fun onClicked(o: Any?) {
                 positive?.onClicked(o)

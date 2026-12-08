@@ -8,6 +8,8 @@ import android.graphics.Paint
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.appbar.AppBarLayout
@@ -25,12 +27,15 @@ import com.tripian.trpcore.analytics.TRPAnalyticsScreen
 import com.tripian.trpcore.base.BaseActivity
 import com.tripian.trpcore.databinding.AcActivityListingBinding
 import com.tripian.trpcore.domain.model.timeline.AddPlanData
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
+import com.tripian.trpcore.domain.model.timeline.asTimeSlotsByDay
+import com.tripian.trpcore.domain.model.timeline.toSerializableTimeSlotsByDay
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.SdkLocale
 import com.tripian.trpcore.util.widget.SearchBarView
 import java.text.SimpleDateFormat
-import java.util.Locale
 
 /**
  * ACActivityListing
@@ -101,13 +106,16 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
                 intent.getSerializableExtra(EXTRA_PLANNED_ACTIVITY_IDS).asIdsByDay()
             val tripWideExcludedActivityIds =
                 intent.getStringArrayListExtra(EXTRA_TRIP_WIDE_EXCLUDED_IDS).orEmpty()
+            val plannedTimeSlotsByDay =
+                intent.getSerializableExtra(EXTRA_PLANNED_TIME_SLOTS).asTimeSlotsByDay()
 
             planData?.let {
                 viewModel.initialize(
                     it,
                     tripHash,
                     plannedActivityIdsByDay,
-                    tripWideExcludedActivityIds
+                    tripWideExcludedActivityIds,
+                    plannedTimeSlotsByDay
                 )
             }
         }
@@ -183,6 +191,19 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
             }
         }
 
+        viewModel.conflictWarningText.observe(this) { text ->
+            timeSelectionBottomSheet?.takeIf { it.isAdded }?.showScheduleWarning(text)
+        }
+
+        viewModel.addLoaderVisible.observe(this) { visible ->
+            val sheet = timeSelectionBottomSheet?.takeIf { it.isAdded } ?: return@observe
+            if (visible == true) {
+                sheet.showInSheetLoadingOverlay(LanguageConst.LOADING_TEXT_ADDING_TO_ITINERARY, "Adding to itinerary")
+            } else {
+                sheet.hideInSheetLoadingOverlay()
+            }
+        }
+
         viewModel.currentFilter.observe(this) { filter ->
             updateFilterButton(filter)
         }
@@ -242,7 +263,9 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
                     )
                 )
                 TRPCore.notifyActivityDetailRequested(activityId)
-            }
+            },
+            isAdded = { activity -> viewModel.isActivityPlanned(activity) },
+            addedLabel = { viewModel.addedBadgeLabel() }
         )
         binding.rvActivities.apply {
             layoutManager = LinearLayoutManager(this@ACActivityListing)
@@ -395,11 +418,13 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
             cityId = viewModel.getCityId(),
             plannedActivityIdsByDay = viewModel.plannedActivityIdsByDay()
         )
+        timeSelectionBottomSheet?.let(::observeTimeSheetClosed)
         timeSelectionBottomSheet?.setOnTimeSelectedListener { tour, selectedDate, timeSlot, slotPrice, isFlexible ->
-            timeSelectionBottomSheet?.showInSheetLoadingOverlay(
-                LanguageConst.LOADING_TEXT_ADDING_TO_ITINERARY, "Adding to itinerary"
-            )
-            viewModel.createReservedActivitySegment(tour, selectedDate, timeSlot, slotPrice, isFlexible)
+            viewModel.onTimeConfirmed(tour, selectedDate, timeSlot, slotPrice, isFlexible)
+        }
+        viewModel.resetActivityConflict()
+        timeSelectionBottomSheet?.setOnSelectionChangedListener { selectedDate, timeSlot, isFlexible ->
+            viewModel.onActivitySelectionChanged(activity, selectedDate, timeSlot, isFlexible)
         }
         TRPAnalytics.screen(
             TRPAnalyticsScreen.TIME_SELECTION,
@@ -412,6 +437,14 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
         timeSelectionBottomSheet?.show(supportFragmentManager, ActivityTimeSelectionBottomSheet.TAG)
     }
 
+    /** Tells the VM when [sheet] goes away while it is still the current time sheet. */
+    private fun observeTimeSheetClosed(sheet: ActivityTimeSelectionBottomSheet) {
+        sheet.lifecycle.addObserver(LifecycleEventObserver { _, event ->
+            val isCurrentSheet = timeSelectionBottomSheet == null || timeSelectionBottomSheet === sheet
+            if (event == Lifecycle.Event.ON_DESTROY && isCurrentSheet) viewModel.onTimeSheetClosed()
+        })
+    }
+
     /**
      * Final step of the add-activity flow: dismisses the time selection sheet,
      * shows a confirmation toast, and pre-arms RESULT_OK so back navigation
@@ -422,7 +455,7 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
         timeSelectionBottomSheet?.dismiss()
         timeSelectionBottomSheet = null
 
-        val dayLabel = SimpleDateFormat("EEEE dd/MM", Locale.getDefault())
+        val dayLabel = SimpleDateFormat("EEEE dd/MM", SdkLocale.current())
             .format(result.selectedDate)
 
         val template = viewModel.getLanguageForKey(LanguageConst.ADD_PLAN_TOAST_ACTIVITY_ADDED)
@@ -432,9 +465,15 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
             .replace("%2\$@", dayLabel)
 
         showAlert(AlertType.SUCCESS, message)
+        activityAdapter?.refreshAddedState()
 
+        val addedDayIndex = resolveAddedDayIndex(
+            availableDays = viewModel.getAvailableDays(),
+            selectedDate = result.selectedDate,
+            fallback = viewModel.getSelectedDayIndex()
+        )
         val resultIntent = Intent().apply {
-            putExtra(RESULT_SELECTED_DAY_INDEX, viewModel.getSelectedDayIndex())
+            putExtra(RESULT_SELECTED_DAY_INDEX, addedDayIndex)
         }
         setResult(Activity.RESULT_OK, resultIntent)
     }
@@ -477,23 +516,28 @@ class ACActivityListing : BaseActivity<AcActivityListingBinding, ACActivityListi
         const val EXTRA_TRIP_HASH = "trip_hash"
         const val EXTRA_PLANNED_ACTIVITY_IDS = "planned_activity_ids"
         const val EXTRA_TRIP_WIDE_EXCLUDED_IDS = "trip_wide_excluded_ids"
+        const val EXTRA_PLANNED_TIME_SLOTS = "planned_time_slots"
         const val RESULT_SELECTED_DAY_INDEX = "result_selected_day_index"
 
         /**
          * @param plannedActivityIdsByDay "yyyy-MM-dd" → activity ids that day already
          *   holds; days already holding the picked activity are unselectable in the
          *   time selection sheet and the chosen day's ids ship as `excludedActivityIds`.
+         * @param plannedTimeSlotsByDay "yyyy-MM-dd" → timed plans of that day; the chosen
+         *   slot is checked against them before the activity is added.
          */
         fun launch(
             context: Context,
             planData: AddPlanData,
             tripHash: String,
             plannedActivityIdsByDay: Map<String, List<String>> = emptyMap(),
-            tripWideExcludedActivityIds: List<String> = emptyList()
+            tripWideExcludedActivityIds: List<String> = emptyList(),
+            plannedTimeSlotsByDay: Map<String, List<PlannedTimeSlot>> = emptyMap()
         ): Intent {
             return Intent(context, ACActivityListing::class.java).apply {
                 putExtra(EXTRA_PLAN_DATA, planData)
                 putExtra(EXTRA_TRIP_HASH, tripHash)
+                putExtra(EXTRA_PLANNED_TIME_SLOTS, plannedTimeSlotsByDay.toSerializableTimeSlotsByDay())
                 putExtra(
                     EXTRA_PLANNED_ACTIVITY_IDS,
                     plannedActivityIdsByDay.toSerializableIdsByDay()

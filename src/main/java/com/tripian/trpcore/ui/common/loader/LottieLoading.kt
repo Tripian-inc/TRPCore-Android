@@ -30,6 +30,7 @@ import com.tripian.trpcore.R
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.DialogLottieBottomSheetBinding
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TRPPerf
 
 /**
  * Presentation modes for the Lottie loader:
@@ -189,6 +190,7 @@ object LottieLoading {
         tintLoader(overlay)
         applyText(activity, overlay, text)
         decor.addView(overlay)
+        TRPPerf.mark(TRPPerf.LOADER_SHOWN)
     }
 
     private fun hideFullScreenView(activity: FragmentActivity) {
@@ -196,6 +198,7 @@ object LottieLoading {
         val decor = activity.window.decorView as? ViewGroup ?: return
         val overlay = decor.findViewWithTag<View>(TAG_FULL_SCREEN_VIEW) ?: return
         decor.removeView(overlay)
+        TRPPerf.markLoaderHidden()
     }
 
     private fun applyText(activity: FragmentActivity, overlay: View, text: LottieLoadingText) {

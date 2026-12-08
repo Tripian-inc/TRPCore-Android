@@ -10,6 +10,9 @@ import kotlinx.parcelize.Parcelize
  * @property bookingId the host's display booking reference (e.g. the Nexus locator).
  * @property lineId the host's per-line booking id, unique per booked service even when
  *   several lines share [bookingId] and product (e.g. both legs of a round-trip transfer).
+ * @property productLookupFailed set by the SDK when this open's product or zone-city lookup
+ *   failed transiently, so [cityId], [duration] and the times are fallbacks: the item's segment
+ *   is neither created nor re-timed and its city is not trusted for removal.
  */
 @Parcelize
 data class SegmentActivityItem(
@@ -30,5 +33,6 @@ data class SegmentActivityItem(
     val cityId: Int? = null,                // Optional - resolved from cityName if not provided
     val cityName: String? = null,
     val countryName: String? = null,
-    val lineId: String? = null
+    val lineId: String? = null,
+    val productLookupFailed: Boolean = false
 ) : Parcelable

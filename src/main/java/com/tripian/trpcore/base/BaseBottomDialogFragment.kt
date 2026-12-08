@@ -150,7 +150,12 @@ abstract class BaseBottomDialogFragment<VB : ViewBinding, VM : BaseViewModel>(pr
         return binding.root
     }
 
+    /**
+     * No-op once the sheet has left its host (closed by cancel, back or drag), so a stale
+     * reference held by the screen can be dismissed safely after an async callback.
+     */
     override fun dismiss() {
+        if (!isAdded || isRemoving) return
         viewModel.hideLoading()
         viewModel.onDestroy()
         super.dismiss()

@@ -70,6 +70,52 @@
         android:paddingHorizontal="@dimen/_12sdp"
         app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager" />
 
+    <com.tripian.trpcore.util.widget.TextView
+        android:id="@+id/tvUnavailableDaysInfo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="@dimen/_12sdp"
+        android:layout_marginTop="@dimen/_8sdp"
+        android:fontFamily="@font/light"
+        android:textColor="@color/trp_fgWeak"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:text="Greyed-out days are either unavailable for this activity or already have it in your plan."
+        tools:visibility="visible" />
+
+    <!-- Already-planned day notice -->
+    <LinearLayout
+        android:id="@+id/alreadyPlannedNoticeCard"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="@dimen/_12sdp"
+        android:layout_marginTop="@dimen/_12sdp"
+        android:background="@drawable/trp_bg_conflict_warning"
+        android:gravity="top"
+        android:orientation="horizontal"
+        android:padding="@dimen/_12sdp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <ImageView
+            android:layout_width="@dimen/_20sdp"
+            android:layout_height="@dimen/_20sdp"
+            android:contentDescription="@null"
+            android:src="@drawable/trp_ic_warning" />
+
+        <com.tripian.trpcore.util.widget.TextView
+            android:id="@+id/tvAlreadyPlannedNotice"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/_8sdp"
+            android:layout_weight="1"
+            android:fontFamily="@font/medium"
+            android:textColor="@color/trp_text_primary"
+            android:textSize="14sp"
+            tools:text="This activity is already in your plan on this day." />
+
+    </LinearLayout>
+
     <!-- Time Slot Section Label -->
     <com.tripian.trpcore.util.widget.TextView
         android:id="@+id/tvSelectTime"
@@ -210,6 +256,40 @@
         </LinearLayout>
 
     </FrameLayout>
+
+    <LinearLayout
+        android:id="@+id/llScheduleWarning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="@dimen/_12sdp"
+        android:layout_marginTop="@dimen/_12sdp"
+        android:background="@drawable/trp_bg_conflict_warning"
+        android:gravity="top"
+        android:orientation="horizontal"
+        android:padding="@dimen/_12sdp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <ImageView
+            android:layout_width="@dimen/_20sdp"
+            android:layout_height="@dimen/_20sdp"
+            android:contentDescription="@null"
+            android:src="@drawable/trp_ic_warning" />
+
+        <com.tripian.trpcore.util.widget.TextView
+            android:id="@+id/tvScheduleWarning"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/_8sdp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="@font/medium"
+            android:maxLines="5"
+            android:textColor="@color/trp_text_primary"
+            android:textSize="14sp"
+            tools:text="This time overlaps with Museum visit." />
+
+    </LinearLayout>
 
     <!-- Continue / Select Button -->
     <com.google.android.material.button.MaterialButton

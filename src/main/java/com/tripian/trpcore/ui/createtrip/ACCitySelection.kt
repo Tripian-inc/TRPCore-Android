@@ -13,6 +13,7 @@ import com.tripian.trpcore.databinding.ActivityCitySelectionBinding
 import com.tripian.trpcore.util.LanguageConst
 import com.tripian.trpcore.util.widget.SearchBarView
 import com.tripian.trpcore.util.extensions.consumeSystemBarPadding
+import com.tripian.trpcore.util.extensions.hideKeyboard
 import com.tripian.trpcore.util.extensions.observe
 
 /**
@@ -45,7 +46,7 @@ class ACCitySelection : BaseActivity<ActivityCitySelectionBinding, ACCitySelecti
         // header and list never sit behind the device system bars.
         binding.root.consumeSystemBarPadding(top = true, bottom = true)
         setupTexts()
-        adapter = CityListAdapter { city -> viewModel.select(city) }
+        adapter = CityListAdapter { city -> selectCity(city) }
         binding.rvCities.layoutManager = LinearLayoutManager(this)
         binding.rvCities.adapter = adapter
 
@@ -56,6 +57,11 @@ class ACCitySelection : BaseActivity<ActivityCitySelectionBinding, ACCitySelecti
         }
 
         binding.tvNext.setOnClickListener { viewModel.proceed() }
+    }
+
+    private fun selectCity(city: City) {
+        hideKeyboard()
+        viewModel.select(city)
     }
 
     override fun setReceivers() {
@@ -110,7 +116,7 @@ class ACCitySelection : BaseActivity<ActivityCitySelectionBinding, ACCitySelecti
                 chipStrokeWidth = 0f
                 setEnsureMinTouchTargetSize(false)
                 tag = city.id
-                setOnClickListener { viewModel.select(city) }
+                setOnClickListener { selectCity(city) }
             }
             applyChipStyle(chip, chip.isChecked)
             binding.chipGroupPopular.addView(chip)

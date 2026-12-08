@@ -1,5 +1,6 @@
 package com.tripian.trpcore.ui.timeline.views
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.util.AttributeSet
 import android.view.LayoutInflater
@@ -7,7 +8,6 @@ import android.widget.FrameLayout
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.tripian.trpcore.databinding.ViewTimelineDayFilterBinding
 import com.tripian.trpcore.ui.timeline.adapter.DayFilterAdapter
-import com.tripian.trpcore.util.extensions.isPastDay
 import java.util.Date
 
 /**
@@ -45,6 +45,16 @@ class TimelineDayFilterView @JvmOverloads constructor(
         }
 
     /**
+     * IANA timezone of the city each day belongs to, forwarded to the adapter; takes
+     * precedence over [timeZoneId] for the days it resolves.
+     */
+    var dayTimeZoneResolver: ((Date) -> String?)? = null
+        set(value) {
+            field = value
+            adapter.dayTimeZoneResolver = value
+        }
+
+    /**
      * Extra day indices that should be disabled (greyed out, taps ignored). Used
      * by the AddPlan availability sweep to grey out days where no slots exist.
      */
@@ -68,6 +78,12 @@ class TimelineDayFilterView @JvmOverloads constructor(
         adapter.setDays(days)
     }
 
+    /** Re-renders every day so a changed [dayTimeZoneResolver] result is reflected. */
+    @SuppressLint("NotifyDataSetChanged")
+    fun refreshDayStates() {
+        adapter.notifyDataSetChanged()
+    }
+
     fun setSelectedDay(index: Int) {
         adapter.setSelectedPosition(index)
         binding.rvDays.scrollToPosition(index)
@@ -88,10 +104,7 @@ class TimelineDayFilterView @JvmOverloads constructor(
 
     private fun isPositionSelectable(position: Int): Boolean {
         if (position in unavailableDayIndices) return false
-        if (mode == Mode.ADD_PLAN) {
-            val day = adapter.dayAt(position) ?: return true
-            if (day.isPastDay()) return false
-        }
+        if (mode == Mode.ADD_PLAN && adapter.isPastDayAt(position)) return false
         return true
     }
 }

@@ -47,7 +47,11 @@ object ExperienceRepository {
 
     /** destinationId → Tripian cityId, or null when unresolved (data null/0 or error). */
     suspend fun getCityIdFromDestination(destinationId: String): Int? =
-        runCatching { service.getCityIdFromDestination(destinationId).data }
+        lookupCityIdFromDestination(destinationId)
             .getOrNull()
             ?.takeIf { it != 0 }
+
+    /** destinationId → the mapped cityId as returned, or the raw failure of the request. */
+    internal suspend fun lookupCityIdFromDestination(destinationId: String): Result<Int?> =
+        runCatching { service.getCityIdFromDestination(destinationId).data }
 }

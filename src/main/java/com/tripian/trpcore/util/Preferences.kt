@@ -26,6 +26,9 @@ class Preferences @Inject constructor(var context: Context) {
         const val APP_CURRENCY = "app_currency"
         const val CACHED_CITIES = "cached_cities"
 
+        /** Request language the [CACHED_CITIES] list was fetched in. */
+        const val CACHED_CITIES_LANGUAGE = "cached_cities_language"
+
         // Timeline created by the host-itinerary flow. Stored internally so the
         // host does not need to send a tripHash; reused on the next launch.
         const val SAVED_TRIP_HASH = "saved_trip_hash"

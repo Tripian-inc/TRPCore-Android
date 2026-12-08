@@ -4,6 +4,8 @@ import android.os.Parcelable
 import com.tripian.one.api.timeline.model.TimelineSegmentAdditionalData
 import com.tripian.one.api.timeline.model.TimelineSegmentSettings
 import com.tripian.trpcore.base.TRPCore
+import com.tripian.trpcore.domain.usecase.timeline.ReservedActivityDuration
+import com.tripian.trpcore.util.TimeSpanRule
 import kotlinx.parcelize.Parcelize
 
 /**
@@ -23,6 +25,13 @@ data class ItineraryWithActivities(
     val favouriteItems: List<SegmentFavoriteItem>? = null,
     val tripItems: List<SegmentActivityItem>? = null       // Booked/Reserved activities
 ) : Parcelable {
+
+    /**
+     * True when a trip item's product or zone-city lookup failed transiently this open, so
+     * [destinationItems] may be missing that item's real city.
+     */
+    val hasUnresolvedProductLookups: Boolean
+        get() = tripItems.orEmpty().any { it.productLookupFailed }
 
     /**
      * Always returns null — cityId from the itinerary model is not used;
@@ -73,12 +82,13 @@ data class ItineraryWithActivities(
     /**
      * Converts tripItems to TimelineSegmentSettings list and inserts a single
      * TimelineDate control segment carrying the trip's date range at index 0
-     * (iOS contract: keeps server-side index stability across re-fetches).
+     * (iOS contract: keeps server-side index stability across re-fetches). Items whose
+     * product lookup failed are left for the add-missing sweep of a later open.
      *
      * @param defaultCityId Fallback cityId for TimelineDate when destinationItems has none
      */
     fun createSegmentsFromTripItems(defaultCityId: Int? = null): List<TimelineSegmentSettings> {
-        val segments = tripItems?.map { item ->
+        val segments = tripItems?.filterNot { it.productLookupFailed }?.map { item ->
             createBookedActivitySegment(item)
         }?.toMutableList() ?: mutableListOf()
 
@@ -131,19 +141,20 @@ data class ItineraryWithActivities(
      * renders with half its `additionalData` missing.
      * cityId is only sent once the SDK resolved it itself (product-lookup, then
      * coordinate); an unresolved item omits it and leaves the server to infer one
-     * from the coordinate. Items without datetimes borrow the trip-level range.
+     * from the coordinate. Items without datetimes borrow the trip-level range; a timed
+     * item of unknown duration is sent with end = start. A derived end never passes 23:59
+     * of the start day; when clamped, the duration sent is the minutes actually covered.
      */
     internal fun createBookedActivitySegment(item: SegmentActivityItem): TimelineSegmentSettings {
-        val calculatedEndDatetime = calculateEndDatetime(
-            item.startDatetime,
-            item.endDatetime,
-            item.duration
-        )
+        val span = bookedSpan(item)
+        val resolvedEndDatetime = item.startDatetime?.takeIf { it.isNotBlank() }
+            ?.let { TimeSpanRule.endOrStart(it, span.end) }
+            ?: span.end
 
         return TimelineSegmentSettings().apply {
             title = item.title
             startDate = item.startDatetime ?: this@ItineraryWithActivities.startDatetime
-            endDate = calculatedEndDatetime ?: this@ItineraryWithActivities.endDatetime
+            endDate = resolvedEndDatetime ?: this@ItineraryWithActivities.endDatetime
             segmentType = "booked_activity"
             available = false
             distinctPlan = true
@@ -170,9 +181,9 @@ data class ItineraryWithActivities(
                 this.title = item.title
                 imageUrl = item.imageUrl
                 startDatetime = item.startDatetime
-                endDatetime = calculatedEndDatetime
+                endDatetime = resolvedEndDatetime
                 cancellation = item.cancellation
-                duration = item.duration
+                duration = span.duration
                 item.price?.let { price ->
                     this.price = price.value
                     this.currency = price.currency
@@ -183,40 +194,29 @@ data class ItineraryWithActivities(
         }
     }
 
+    /** End ("yyyy-MM-dd HH:mm", null when it cannot be derived) and duration sent for a booked item. */
+    private data class BookedSpan(val end: String?, val duration: Double?)
+
     /**
-     * Calculates endDatetime from startDatetime and duration.
-     * If endDatetime is already provided, returns it as-is.
-     * If endDatetime is null but startDatetime and duration exist, calculates it.
-     *
-     * @param startDatetime Start time in "yyyy-MM-dd HH:mm" format
-     * @param endDatetime End time in "yyyy-MM-dd HH:mm" format (nullable)
-     * @param durationMinutes Duration in minutes (nullable)
-     * @return Calculated or existing endDatetime, or null if cannot calculate
+     * An explicit host end is kept as-is. Otherwise the end is
+     * min(start + duration, 23:59) on the start's wall-clock day; a clamped span
+     * reports the minutes it covers (22:30 + 180 → 23:59, 89).
      */
-    private fun calculateEndDatetime(
-        startDatetime: String?,
-        endDatetime: String?,
-        durationMinutes: Double?
-    ): String? {
-        if (!endDatetime.isNullOrBlank()) {
-            return endDatetime
-        }
+    private fun bookedSpan(item: SegmentActivityItem): BookedSpan {
+        if (!item.endDatetime.isNullOrBlank()) return BookedSpan(item.endDatetime, item.duration)
+        val start = item.startDatetime?.takeIf { it.length >= DATETIME_TEXT_LENGTH }
+        val minutes = ReservedActivityDuration.knownMinutes(item.duration)
+        if (start == null || minutes == null) return BookedSpan(null, item.duration)
 
-        if (startDatetime.isNullOrBlank() || durationMinutes == null || durationMinutes <= 0) {
-            return null
-        }
+        val endTime = TimeSpanRule.endKeepingDuration(minutes, start.substring(TIME_OFFSET, DATETIME_TEXT_LENGTH))
+        val end = "${start.take(DATE_TEXT_LENGTH)} $endTime"
+        val covered = TimeSpanRule.knownMinutes(start, end) ?: 0
+        return BookedSpan(end, if (covered < minutes) covered.toDouble() else item.duration)
+    }
 
-        return try {
-            val formatter = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-            val startDate = formatter.parse(startDatetime) ?: return null
-
-            val calendar = java.util.Calendar.getInstance()
-            calendar.time = startDate
-            calendar.add(java.util.Calendar.MINUTE, durationMinutes.toInt())
-
-            formatter.format(calendar.time)
-        } catch (e: Exception) {
-            null
-        }
+    private companion object {
+        const val DATE_TEXT_LENGTH = 10
+        const val TIME_OFFSET = 11
+        const val DATETIME_TEXT_LENGTH = 16
     }
 }

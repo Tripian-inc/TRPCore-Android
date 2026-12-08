@@ -1,5 +1,6 @@
 package com.tripian.trpcore.base
 
+import android.content.DialogInterface
 import android.os.Bundle
 import android.text.TextUtils
 import android.view.View
@@ -17,6 +18,9 @@ class FRWarning : BaseDialogFragment<FrWarningBinding, FRWarningDialogVM>(FrWarn
 
     var positiveListener: DGActionListener? = null
     var negativeListener: DGActionListener? = null
+
+    /** Called whenever the dialog goes away: after either button, on back or when it is torn down. */
+    var dismissListener: DGActionListener? = null
 
     companion object {
         fun newInstance(
@@ -109,6 +113,11 @@ class FRWarning : BaseDialogFragment<FrWarningBinding, FRWarningDialogVM>(FrWarn
 
             isCancelable = false
         }
+    }
+
+    override fun onDismiss(dialog: DialogInterface) {
+        super.onDismiss(dialog)
+        dismissListener?.onClicked(this)
     }
 
     override fun setReceivers() {

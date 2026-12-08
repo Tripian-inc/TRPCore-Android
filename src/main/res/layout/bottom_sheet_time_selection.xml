@@ -47,6 +47,38 @@
         android:layout_height="1dp"
         android:background="@color/trp_lineWeak" />
 
+    <LinearLayout
+        android:id="@+id/llDayPicker"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:orientation="vertical"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <com.tripian.trpcore.util.widget.TextView
+            android:id="@+id/tvAddToDay"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="@dimen/_12sdp"
+            android:fontFamily="@font/light"
+            android:textColor="@color/trp_text_primary"
+            android:textSize="12sp"
+            tools:text="Add to day" />
+
+        <androidx.recyclerview.widget.RecyclerView
+            android:id="@+id/rvDays"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/_12sdp"
+            android:clipToPadding="false"
+            android:nestedScrollingEnabled="false"
+            android:orientation="horizontal"
+            android:paddingHorizontal="@dimen/_12sdp"
+            app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager" />
+
+    </LinearLayout>
+
     <!-- Start Time Section -->
     <com.tripian.trpcore.util.widget.TextView
         android:id="@+id/tvStartTimeLabel"
@@ -139,6 +171,20 @@
             app:tint="@color/trp_fgWeak" />
     </FrameLayout>
 
+    <com.tripian.trpcore.util.widget.TextView
+        android:id="@+id/tvEndTimeCleared"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="24dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginEnd="24dp"
+        android:fontFamily="@font/light"
+        android:textColor="@color/trp_warning_text"
+        android:textSize="12sp"
+        android:visibility="gone"
+        tools:text="End time was cleared because it must be after the start time. Please choose a new end time."
+        tools:visibility="visible" />
+
     <!-- Outside-opening-hours warning -->
     <LinearLayout
         android:id="@+id/llClosedWarning"
@@ -170,6 +216,41 @@
             android:textColor="@color/trp_text_primary"
             android:textSize="14sp"
             tools:text="This place is closed at the selected time. Open: 12:00 - 23:00" />
+
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/llScheduleWarning"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="24dp"
+        android:layout_marginTop="16dp"
+        android:layout_marginEnd="24dp"
+        android:background="@drawable/trp_bg_conflict_warning"
+        android:gravity="top"
+        android:orientation="horizontal"
+        android:padding="@dimen/_12sdp"
+        android:visibility="gone"
+        tools:visibility="visible">
+
+        <ImageView
+            android:layout_width="@dimen/_20sdp"
+            android:layout_height="@dimen/_20sdp"
+            android:contentDescription="@null"
+            android:src="@drawable/trp_ic_warning" />
+
+        <com.tripian.trpcore.util.widget.TextView
+            android:id="@+id/tvScheduleWarning"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/_8sdp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:fontFamily="@font/medium"
+            android:maxLines="5"
+            android:textColor="@color/trp_text_primary"
+            android:textSize="14sp"
+            tools:text="This time overlaps with Museum visit." />
 
     </LinearLayout>
 

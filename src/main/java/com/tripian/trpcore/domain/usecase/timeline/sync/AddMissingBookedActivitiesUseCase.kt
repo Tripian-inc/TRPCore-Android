@@ -13,6 +13,7 @@ import javax.inject.Inject
 /**
  * Adds booked_activity segments for the tripItems [BookedActivityPairing] leaves
  * unpaired: no stored booked segment and no reserved segment awaiting conversion took them.
+ * Items whose product lookup failed this open wait for the next open.
  * Delegates payload construction to ItineraryWithActivities.createBookedActivitySegment
  * so initial-create and sync paths emit identical segments.
  */
@@ -29,7 +30,7 @@ class AddMissingBookedActivitiesUseCase @Inject constructor(
     override suspend fun execute(params: Params): ResponseModelBase {
         val missingItems = BookedActivityPairing
             .plan(params.itinerary.tripItems, params.timeline.tripProfile?.segments)
-            .missingItems
+            .addableItems
 
         if (missingItems.isEmpty()) {
             return ResponseModelBase()

@@ -9,6 +9,7 @@ import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.ItemTimelineStepPoiBinding
 import com.tripian.trpcore.domain.model.timeline.toDate
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.TimeSpanRule
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -66,17 +67,14 @@ class StepPoiVH(
 
         val startTime = step.startDateTimes?.toDate()
         val endTime = step.endDateTimes?.toDate()
-        if (startTime != null && endTime != null) {
-            val timeText = "${timeFormat.format(startTime)} - ${timeFormat.format(endTime)}"
+        if (startTime != null) {
+            val timeText = TimeSpanRule.label(startTime, endTime, timeFormat)
             binding.tvTime.text = if (showTimeOverlapText) {
                 val overlapText = getLanguage(LanguageConst.TIME_OVERLAP)
                 TimeOverlapTextBuilder.build(binding.tvTime.context, timeText, overlapText)
             } else {
                 timeText
             }
-            binding.tvTime.visibility = View.VISIBLE
-        } else if (startTime != null) {
-            binding.tvTime.text = timeFormat.format(startTime)
             binding.tvTime.visibility = View.VISIBLE
         } else {
             binding.tvTime.visibility = View.GONE

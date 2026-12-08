@@ -15,10 +15,20 @@ import com.tripian.trpcore.util.extensions.observe
  * Screen B of the create-trip flow: pick a date range for the chosen city, then
  * create the timeline. Back / "Edit" return to [ACCitySelection] (still on the
  * back stack, with its selection intact).
+ *
+ * After handing off to the timeline the screen stays until the timeline window covers it,
+ * and finishes once it is stopped.
  */
 class ACDateSelection : BaseActivity<ActivityDateSelectionBinding, ACDateSelectionVM>() {
 
     override fun getViewBinding() = ActivityDateSelectionBinding.inflate(layoutInflater)
+
+    private var finishOnStop = false
+
+    override fun onStop() {
+        super.onStop()
+        if (finishOnStop) finish()
+    }
 
     private fun lang(key: String, fallback: String): String =
         getLanguageForKey(key).let { if (it.isBlank() || it == key) fallback else it }
@@ -61,8 +71,8 @@ class ACDateSelection : BaseActivity<ActivityDateSelectionBinding, ACDateSelecti
                 // then lands on My Trips (or the host), not the create screens.
                 setResult(RESULT_OK)
                 startTimeline(it)
-            }
-            finish()
+                finishOnStop = true
+            } ?: finish()
         }
     }
 

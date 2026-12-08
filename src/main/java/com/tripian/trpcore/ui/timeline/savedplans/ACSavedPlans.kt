@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.view.View
 import androidx.recyclerview.widget.LinearLayoutManager
+import com.tripian.one.api.cities.model.City
 import com.tripian.trpcore.base.BaseActivity
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.AcSavedPlansBinding
@@ -11,13 +12,14 @@ import com.tripian.trpcore.domain.model.itinerary.SegmentFavoriteItem
 import com.tripian.trpcore.ui.timeline.activity.ActivityTimeSelectionBottomSheet
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.SdkLocale
 import com.tripian.trpcore.util.extensions.applyBottomSystemBarInsetPadding
 import com.tripian.trpcore.util.dialog.DGActionListener
 import com.tripian.trpcore.util.extensions.asIdsByDay
+import com.tripian.trpcore.util.extensions.getSerializableCompat
 import com.tripian.trpcore.util.extensions.toSerializableIdsByDay
 import java.text.SimpleDateFormat
 import java.util.Date
-import java.util.Locale
 
 /**
  * Full screen Activity for displaying saved plans (favorites) grouped by city.
@@ -50,12 +52,15 @@ class ACSavedPlans : BaseActivity<AcSavedPlansBinding, ACSavedPlansVM>() {
             val plannedActivityIds =
                 intent.getSerializableExtra(EXTRA_PLANNED_ACTIVITY_IDS).asIdsByDay()
 
+            val cities = intent.getSerializableCompat<ArrayList<City>>(EXTRA_CITIES).orEmpty()
+
             viewModel.initialize(
                 favorites ?: emptyList(),
                 tripHash,
                 availableDays,
                 cityMap,
-                plannedActivityIds
+                plannedActivityIds,
+                cities
             )
         }
     }
@@ -185,7 +190,7 @@ class ACSavedPlans : BaseActivity<AcSavedPlansBinding, ACSavedPlansVM>() {
     private fun showAddedToItinerarySuccess() {
         val name = pendingAddedName ?: return
         val date = pendingAddedDate ?: return
-        val dayLabel = SimpleDateFormat("EEEE dd/MM", Locale.getDefault()).format(date)
+        val dayLabel = SimpleDateFormat("EEEE dd/MM", SdkLocale.current()).format(date)
         val message = viewModel.getLanguageForKey(LanguageConst.ADD_PLAN_TOAST_ACTIVITY_ADDED)
             .replace("%1\$@", name)
             .replace("%2\$@", dayLabel)
@@ -217,12 +222,14 @@ class ACSavedPlans : BaseActivity<AcSavedPlansBinding, ACSavedPlansVM>() {
         const val EXTRA_AVAILABLE_DAYS = "extra_available_days"
         const val EXTRA_CITY_MAP = "extra_city_map"
         const val EXTRA_PLANNED_ACTIVITY_IDS = "extra_planned_activity_ids"
+        const val EXTRA_CITIES = "extra_cities"
 
         /**
          * Launch SavedPlans screen with pre-filtered favorites
          * @param favorites List of favorites that haven't been added as reserved_activity yet
          * @param cityNameToIdMap Mapping of cityName (lowercase) to our system's cityId
          * @param plannedActivityIdsByDay "yyyy-MM-dd" → activity ids that day already holds
+         * @param cities trip cities, registered so each favorite is timed in its city's clock
          */
         fun launch(
             context: Context,
@@ -230,7 +237,8 @@ class ACSavedPlans : BaseActivity<AcSavedPlansBinding, ACSavedPlansVM>() {
             tripHash: String,
             availableDays: List<Date>,
             cityNameToIdMap: Map<String, Int> = emptyMap(),
-            plannedActivityIdsByDay: Map<String, List<String>> = emptyMap()
+            plannedActivityIdsByDay: Map<String, List<String>> = emptyMap(),
+            cities: List<City> = emptyList()
         ): Intent {
             return Intent(context, ACSavedPlans::class.java).apply {
                 putParcelableArrayListExtra(EXTRA_FAVORITES, ArrayList(favorites))
@@ -241,6 +249,7 @@ class ACSavedPlans : BaseActivity<AcSavedPlansBinding, ACSavedPlansVM>() {
                     EXTRA_PLANNED_ACTIVITY_IDS,
                     plannedActivityIdsByDay.toSerializableIdsByDay()
                 )
+                putExtra(EXTRA_CITIES, ArrayList(cities))
             }
         }
     }

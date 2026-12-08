@@ -1,6 +1,7 @@
 package com.tripian.trpcore.ui.timeline.addplan
 
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.RecyclerView
@@ -74,6 +75,7 @@ class SmartCategoryAdapter(
 
         private fun updateSelectionState(isSelected: Boolean) {
             binding.llContent.isSelected = isSelected
+            binding.ivSelectedCheck.visibility = if (isSelected) View.VISIBLE else View.GONE
             val iconColor = ContextCompat.getColor(
                 binding.ivIcon.context,
                 if (isSelected) R.color.trp_text_primary else R.color.trp_fgWeak

@@ -5,6 +5,7 @@ import com.tripian.one.api.pois.model.Coordinate
 import com.tripian.one.api.pois.model.Poi
 import com.tripian.one.api.trip.model.Accommodation
 import com.tripian.trpcore.R
+import com.tripian.trpcore.util.CityTimeZones
 import com.tripian.trpcore.util.LanguageConst
 import java.io.Serializable
 import java.util.Calendar
@@ -98,13 +99,15 @@ data class AddPlanData(
     }
 
     /**
-     * Check if continue button should be enabled on TimeAndTravelers screen
+     * Check if continue button should be enabled on TimeAndTravelers screen.
+     * A start time already in the past for the selected city blocks continuing.
      */
     fun canContinueFromTimeAndTravelers(): Boolean {
         return startingPointLocation != null &&
                 startTime != null &&
                 endTime != null &&
-                travelers >= 1
+                travelers >= 1 &&
+                !AddPlanTimeRules.isStartInPast(selectedDay, startTime, CityTimeZones.nowInCity(selectedCity))
     }
 
     /**

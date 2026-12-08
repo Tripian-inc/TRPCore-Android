@@ -169,6 +169,14 @@ class ActivityTimeSelectionVM @Inject constructor(
         }
     }
 
+    /** Why [date] can or cannot be picked (see [DayAvailabilityClassifier]). */
+    fun dayAvailability(date: Date): DayAvailability =
+        DayAvailabilityClassifier.classify(
+            dayKey = dateFormatter.format(date),
+            plannedDays = blockedDateStrings,
+            availableDays = _availableDateStrings.value
+        )
+
     /**
      * Language key for the "no day can take this" card: distinguishes an activity
      * that is sold out for the trip from one already planned on every single day.

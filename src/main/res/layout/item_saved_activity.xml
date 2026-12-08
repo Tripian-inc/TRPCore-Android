@@ -3,7 +3,8 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
-    android:layout_height="56dp"
+    android:layout_height="wrap_content"
+    android:minHeight="56dp"
     android:background="?attr/selectableItemBackground">
 
     <!-- Icon Container (40x40 with background) -->
@@ -42,10 +43,11 @@
         app:layout_constraintStart_toEndOf="@id/iconContainer"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintBottom_toTopOf="@id/tvLocation"
+        app:layout_constraintVertical_chainStyle="packed"
         tools:text="Sagrada Familia Tour" />
 
-    <!-- Location (hidden - only title is shown) -->
+    <!-- Secondary line (address); hidden unless the adapter shows it -->
     <TextView
         android:id="@+id/tvLocation"
         android:layout_width="0dp"

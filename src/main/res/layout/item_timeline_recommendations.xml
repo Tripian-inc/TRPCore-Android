@@ -144,6 +144,7 @@
                 android:textSize="14sp"
                 android:textColor="@color/trp_text_primary"
                 android:ellipsize="end"
+                android:maxLines="2"
                 tools:text="Hotel ABC | City Center asd sadas dasd asd asd as" />
 
         </LinearLayout>

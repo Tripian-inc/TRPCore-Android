@@ -5,6 +5,7 @@ import android.view.View
 import androidx.core.content.ContextCompat
 import com.tripian.trpcore.R
 import com.tripian.trpcore.base.BaseSimpleBottomSheet
+import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.BottomSheetActivityFilterBinding
 import com.tripian.trpcore.util.FormatUtils
 import kotlin.math.ceil
@@ -177,22 +178,7 @@ class ActivityFilterBottomSheet : BaseSimpleBottomSheet<BottomSheetActivityFilte
         binding.tvDurationMax.text = FormatUtils.formatDuration(currentFilter.maxDuration)
     }
 
-    private fun formatPrice(price: Float): String {
-        val priceInt = price.toInt()
-        val symbol = when (currency.uppercase()) {
-            "EUR" -> "€"
-            "USD" -> "$"
-            "GBP" -> "£"
-            "TRY" -> "₺"
-            else -> currency
-        }
-
-        return if (currency.uppercase() == "EUR") {
-            "$priceInt$symbol"
-        } else {
-            "$symbol$priceInt"
-        }
-    }
+    private fun formatPrice(price: Float): String = TRPCore.host.formatFilterPrice(price, currency, TRPCore.core.getCurrentCurrency())
 
     private fun resetFilters() {
         currentFilter = ActivityFilterData.default()

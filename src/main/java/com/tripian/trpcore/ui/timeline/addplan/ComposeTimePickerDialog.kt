@@ -31,6 +31,7 @@ import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -48,6 +49,8 @@ import com.tripian.trpcore.util.LanguageConst
  * @param minMinute Minimum selectable minute (optional, used with minHour)
  * @param treatMidnightAsEndOfDay Treats a midnight (00:00) selection as the end
  * of the day (1440 minutes) for the min-time validation
+ * @param infoText Optional explanation shown above the picker; hidden when null
+ * @param invalidTimeText Optional message shown while the selection is not after the minimum
  */
 class ComposeTimePickerDialog(
     private val initialHour: Int = 10,
@@ -58,7 +61,9 @@ class ComposeTimePickerDialog(
     private val cancelText: String,
     private val selectText: String,
     private val onTimeSelected: (hour: Int, minute: Int) -> Unit,
-    private val onDismiss: () -> Unit = {}
+    private val onDismiss: () -> Unit = {},
+    private val infoText: String? = null,
+    private val invalidTimeText: String? = null
 ) : DialogFragment() {
 
     override fun onCreateView(
@@ -76,6 +81,8 @@ class ComposeTimePickerDialog(
                     treatMidnightAsEndOfDay = treatMidnightAsEndOfDay,
                     cancelText = cancelText,
                     selectText = selectText,
+                    infoText = infoText,
+                    invalidTimeText = invalidTimeText,
                     onConfirm = { hour, minute ->
                         onTimeSelected(hour, minute)
                         dismiss()
@@ -100,6 +107,8 @@ fun TimePickerDialogContent(
     treatMidnightAsEndOfDay: Boolean = false,
     cancelText: String,
     selectText: String,
+    infoText: String? = null,
+    invalidTimeText: String? = null,
     onConfirm: (Int, Int) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -125,12 +134,18 @@ fun TimePickerDialogContent(
     val mediumFont = FontFamily(
         Font(R.font.medium, FontWeight.Medium)
     )
+    val lightFont = FontFamily(
+        Font(R.font.light, FontWeight.Light)
+    )
 
     val backgroundColor = colorResource(id = android.R.color.white)
     val textPrimary = colorResource(id = R.color.trp_text_primary)
     val primary = colorResource(id = R.color.trp_primary)
     val bgCloudy = colorResource(id = R.color.trp_bgCloudy)
+    val periodSelectedBg = colorResource(id = R.color.trp_date_range_bg)
     val lineWeak = colorResource(id = R.color.trp_bgDisabled)
+    val fgWeak = colorResource(id = R.color.trp_fgWeak)
+    val warningText = colorResource(id = R.color.trp_warning_text)
 
     Dialog(
         onDismissRequest = onCancel,
@@ -152,6 +167,17 @@ fun TimePickerDialogContent(
                     .padding(horizontal = 16.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                if (!infoText.isNullOrBlank()) {
+                    Text(
+                        text = infoText,
+                        color = fgWeak,
+                        fontSize = 12.sp,
+                        fontFamily = lightFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
                 MaterialTheme(
                     colorScheme = MaterialTheme.colorScheme.copy(
                         primary = textPrimary,
@@ -173,7 +199,7 @@ fun TimePickerDialogContent(
                             periodSelectorBorderColor = lineWeak,
                             clockDialSelectedContentColor = Color.White,
                             clockDialUnselectedContentColor = textPrimary,
-                            periodSelectorSelectedContainerColor = bgCloudy,
+                            periodSelectorSelectedContainerColor = periodSelectedBg,
                             periodSelectorUnselectedContainerColor = Color.White,
                             periodSelectorSelectedContentColor = textPrimary,
                             periodSelectorUnselectedContentColor = textPrimary,
@@ -182,6 +208,17 @@ fun TimePickerDialogContent(
                             timeSelectorSelectedContentColor = textPrimary,
                             timeSelectorUnselectedContentColor = textPrimary
                         )
+                    )
+                }
+
+                if (!isTimeValid && !invalidTimeText.isNullOrBlank()) {
+                    Text(
+                        text = invalidTimeText,
+                        color = warningText,
+                        fontSize = 12.sp,
+                        fontFamily = lightFont,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
@@ -239,12 +276,16 @@ fun TimePickerDialogContent(
  * Helper function to show the dialog from Fragment
  * @param initialTime Initial time in HH:mm format (24h)
  * @param minTime Minimum selectable time in HH:mm format (24h, optional)
+ * @param infoText Optional explanation shown above the picker (off by default)
+ * @param invalidTimeText Optional message shown while the selection is not after [minTime]
  * @param onTimeSelected Callback with selected hour and minute
  */
 fun Fragment.showComposeTimePicker(
     initialTime: String? = null,
     minTime: String? = null,
     treatMidnightAsEndOfDay: Boolean = false,
+    infoText: String? = null,
+    invalidTimeText: String? = null,
     onTimeSelected: (hour: Int, minute: Int) -> Unit
 ) {
     val (hour, minute) = if (initialTime != null) {
@@ -275,7 +316,9 @@ fun Fragment.showComposeTimePicker(
         treatMidnightAsEndOfDay = treatMidnightAsEndOfDay,
         cancelText = cancelText,
         selectText = selectText,
-        onTimeSelected = onTimeSelected
+        onTimeSelected = onTimeSelected,
+        infoText = infoText,
+        invalidTimeText = invalidTimeText
     )
 
     dialog.show(childFragmentManager, "compose_time_picker")

@@ -31,7 +31,8 @@ data class MapBottomItem(
     val isFlexible: Boolean = false,  // true → render order chip as "−", never selectable as map focus
     val cityId: Int? = null,  // city id for the item — used to center the camera when the item has no marker
     val cityName: String? = null,  // displayed above the title
-    val isNoLocation: Boolean = false  // when true → show the "no exact location" badge
+    val isNoLocation: Boolean = false,  // when true → show the "no exact location" badge
+    val isTimePending: Boolean = false
 )
 
 /**
@@ -153,20 +154,12 @@ class MapBottomListAdapter(
                 View.GONE
             }
 
-            when {
-                item.isFlexible -> {
-                    binding.llStartTime.visibility = View.VISIBLE
-                    binding.tvTime.text = TRPCore.core.miscRepository
-                        .getLanguageValueForKey(LanguageConst.TIMELINE_FLEXIBLE_SHORT)
-                        .ifBlank { "Flexible" }
-                }
-                !item.time.isNullOrEmpty() -> {
-                    binding.llStartTime.visibility = View.VISIBLE
-                    binding.tvTime.text = item.time
-                }
-                else -> {
-                    binding.llStartTime.visibility = View.GONE
-                }
+            val timeText = TimeSlotLabel.mapCard(item, TRPCore.core.miscRepository::getLanguageValueForKey)
+            if (timeText != null) {
+                binding.llStartTime.visibility = View.VISIBLE
+                binding.tvTime.text = timeText
+            } else {
+                binding.llStartTime.visibility = View.GONE
             }
 
             binding.root.setOnClickListener {

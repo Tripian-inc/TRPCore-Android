@@ -10,9 +10,9 @@ import com.tripian.trpcore.analytics.TRPAnalytics
 import com.tripian.trpcore.analytics.TRPAnalyticsEvent
 import com.tripian.trpcore.analytics.TRPAnalyticsParam
 import com.tripian.trpcore.analytics.TRPAnalyticsScreen
+import com.tripian.trpcore.base.ApiErrorMapper
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.domain.usecase.timeline.SearchPOIsUseCase
-import com.tripian.trpcore.repository.base.ErrorModel
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.LanguageConst
 import kotlinx.coroutines.Job
@@ -174,8 +174,7 @@ class ACPOISelectionVM @Inject constructor(
                 _pois.value = loadedPois.toList()
             }
             .onFailure { t ->
-                val message = (t as? ErrorModel)?.errorDesc ?: t.message
-                showAlert(AlertType.ERROR, message ?: getLanguageForKey(LanguageConst.COMMON_ERROR))
+                showAlert(AlertType.ERROR, getLanguageForKey(ApiErrorMapper.userMessageKey(t)))
                 if (!isPagination) {
                     loadedPois.clear()
                     hasMorePages = false

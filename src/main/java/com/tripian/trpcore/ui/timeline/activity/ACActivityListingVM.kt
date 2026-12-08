@@ -14,20 +14,37 @@ import com.tripian.trpcore.analytics.TRPAnalyticsEvent
 import com.tripian.trpcore.analytics.TRPAnalyticsItemType
 import com.tripian.trpcore.analytics.TRPAnalyticsParam
 import com.tripian.trpcore.analytics.TRPAnalyticsScreen
+import com.tripian.trpcore.base.ApiErrorMapper
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.base.TRPCore
+import com.tripian.one.api.pois.model.Coordinate
 import com.tripian.trpcore.domain.model.timeline.AddPlanData
+import com.tripian.trpcore.domain.model.timeline.AddPlanTimeRules
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
+import com.tripian.trpcore.domain.model.timeline.ScheduleCandidate
 import com.tripian.trpcore.domain.model.timeline.SortOption
+import com.tripian.trpcore.domain.model.timeline.toDate
+import com.tripian.trpcore.domain.usecase.timeline.CheckAddPlanScheduleUseCase
 import com.tripian.trpcore.domain.usecase.timeline.CreateReservedActivitySegmentUseCase
 import com.tripian.trpcore.domain.usecase.timeline.FetchTimelineUseCase
+import com.tripian.trpcore.domain.usecase.timeline.ReservedActivityDuration
 import com.tripian.trpcore.domain.usecase.timeline.SearchToursUseCase
 import com.tripian.trpcore.util.ActivityIdFormat
 import com.tripian.trpcore.util.AlertType
+import com.tripian.trpcore.util.CityTimeZones
+import com.tripian.trpcore.util.DeletedActivitiesStore
 import com.tripian.trpcore.util.LanguageConst
+import com.tripian.trpcore.util.Preferences
 import com.tripian.trpcore.util.TourCategoryIconMapper
 import com.tripian.trpcore.util.extensions.appLanguage
 import androidx.lifecycle.viewModelScope
-import com.tripian.trpcore.repository.base.ErrorModel
+import com.tripian.trpcore.ui.timeline.addplan.AddPlanConflictLiveEvaluator
+import com.tripian.trpcore.ui.timeline.addplan.AddPlanConflictMessage
+import com.tripian.trpcore.ui.timeline.addplan.AddPlanConfirmDecision
+import com.tripian.trpcore.ui.timeline.addplan.AddPlanConfirmGate
+import com.tripian.trpcore.ui.timeline.addplan.TimePickerHints
+import com.tripian.trpcore.ui.timeline.addplan.showAddPlanConflictDialog
+import com.tripian.trpcore.util.event.SingleLiveEvent
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -45,7 +62,9 @@ class ACActivityListingVM @Inject constructor(
     private val searchToursUseCase: SearchToursUseCase,
     private val createReservedActivitySegmentUseCase: CreateReservedActivitySegmentUseCase,
     private val fetchTimelineUseCase: FetchTimelineUseCase,
-    private val timelineRepository: com.tripian.trpcore.repository.TimelineRepository
+    private val timelineRepository: com.tripian.trpcore.repository.TimelineRepository,
+    private val checkAddPlanScheduleUseCase: CheckAddPlanScheduleUseCase,
+    private val preferences: Preferences
 ) : BaseViewModel() {
 
     // =====================
@@ -87,6 +106,26 @@ class ACActivityListingVM @Inject constructor(
     fun clearAddSegmentError() {
         _addSegmentError.value = null
     }
+
+    private val _conflictWarningText = MutableLiveData<String?>()
+
+    /** Inline schedule warning of the open time sheet; null hides it. */
+    val conflictWarningText: LiveData<String?> = _conflictWarningText
+
+    private val conflictEvaluator = AddPlanConflictLiveEvaluator(
+        scope = viewModelScope,
+        resolveNow = checkAddPlanScheduleUseCase::resolveWithoutRoutes,
+        check = { checkAddPlanScheduleUseCase(it) },
+        messageFor = { AddPlanConflictMessage.text(it, ::getLanguageForKey) },
+        onText = { _conflictWarningText.value = it }
+    )
+
+    private val confirmGate = AddPlanConfirmGate(viewModelScope) { settledActivityConflictText() }
+
+    private val _addLoaderVisible = SingleLiveEvent<Boolean>()
+
+    /** Whether the time sheet's in-sheet loader is shown while a confirmed add is checked or written. */
+    val addLoaderVisible: LiveData<Boolean> = _addLoaderVisible
 
     private val _currentFilter = MutableLiveData(ActivityFilterData.default())
     val currentFilter: LiveData<ActivityFilterData> = _currentFilter
@@ -150,6 +189,27 @@ class ACActivityListingVM @Inject constructor(
     /** Excluded on every day of the trip: bookings anywhere in it plus removed favorites. */
     private var tripWideExcludedActivityIds: List<String> = emptyList()
 
+    /**
+     * "yyyy-MM-dd" → timed plans of that day, seeded from the timeline snapshot and
+     * extended locally after each add so later adds are checked against it too.
+     */
+    private val timeSlotsByDay: MutableMap<String, MutableList<PlannedTimeSlot>> = mutableMapOf()
+
+    /** True from time confirmation until the add finishes. */
+    private var isAddInProgress: Boolean = false
+
+    /** "providerId:productId" → the last successful product lookup of the selected activity. */
+    private var resolvedTourCache: Pair<String, TourProduct>? = null
+
+    /** The latest selection of the open time sheet, as reported by [onActivitySelectionChanged]. */
+    private data class ActivitySelection(val date: Date?, val timeSlot: String?, val isFlexible: Boolean)
+
+    private var conflictSelection: ActivitySelection? = null
+
+    /** The open sheet's activity once looked up; its duration and location drive the inline warning. */
+    private var conflictTour: TourProduct? = null
+    private var conflictTourLookup: Job? = null
+
     private val dayKeyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
     /** Offset of the next page to request for the current query. */
@@ -176,9 +236,12 @@ class ACActivityListingVM @Inject constructor(
         planData: AddPlanData,
         tripHash: String,
         plannedActivityIdsByDay: Map<String, List<String>> = emptyMap(),
-        tripWideExcludedActivityIds: List<String> = emptyList()
+        tripWideExcludedActivityIds: List<String> = emptyList(),
+        plannedTimeSlotsByDay: Map<String, List<PlannedTimeSlot>> = emptyMap()
     ) {
         this.planData = planData
+        timeSlotsByDay.clear()
+        plannedTimeSlotsByDay.forEach { (day, slots) -> timeSlotsByDay[day] = slots.toMutableList() }
         this.tripHash = tripHash
         this.cityId = planData.selectedCity?.id ?: 0
         this.tripWideExcludedActivityIds = tripWideExcludedActivityIds
@@ -446,10 +509,7 @@ class ACActivityListingVM @Inject constructor(
                 if (scrollToTop) _scrollToTop.value = true
             }
             .onFailure { error ->
-                val message = (error as? ErrorModel)?.errorDesc
-                    ?: error.message
-                    ?: getLanguageForKey(LanguageConst.COMMON_ERROR)
-                showAlert(AlertType.ERROR, message)
+                showAlert(AlertType.ERROR, getLanguageForKey(ApiErrorMapper.userMessageKey(error)))
                 if (!isPagination) {
                     allActivities.clear()
                     apiTotal = 0
@@ -549,6 +609,9 @@ class ACActivityListingVM @Inject constructor(
     // =====================
 
     fun onActivityAddClicked(activity: TourProduct) {
+        if (resolvedTourCache?.first != resolvedTourCacheKey(activity.providerId, activity.productId)) {
+            resolvedTourCache = null
+        }
         _showTimeSelection.value = activity
     }
 
@@ -562,6 +625,21 @@ class ACActivityListingVM @Inject constructor(
      */
     fun plannedActivityIdsByDay(): Map<String, List<String>> =
         activityIdsByDay.mapValues { it.value.toList() }
+
+    /**
+     * True when [tour] is planned on any trip day, matched with the same
+     * [ActivityIdFormat.base] key the time selection sheet uses to block days.
+     */
+    fun isActivityPlanned(tour: TourProduct): Boolean {
+        val targetId = ActivityIdFormat.base(tour.productId) ?: return false
+        return activityIdsByDay.values.any { ids -> ids.any { ActivityIdFormat.base(it) == targetId } }
+    }
+
+    /** Text of the "Added" badge shown on listing rows planned on any day. */
+    fun addedBadgeLabel(): String =
+        getLanguageForKey(LanguageConst.ADD_PLAN_LISTING_ADDED)
+            .takeIf { it.isNotBlank() && it != LanguageConst.ADD_PLAN_LISTING_ADDED }
+            ?: ADDED_BADGE_FALLBACK
 
     /** Records a day just taken by [tour] so re-opening the sheet reflects it right away. */
     private fun markActivityAdded(tour: TourProduct, day: Date) {
@@ -581,18 +659,199 @@ class ACActivityListingVM @Inject constructor(
     // =====================
 
     /**
+     * Confirm entry point of [ActivityTimeSelectionBottomSheet]: adds the chosen slot right
+     * away when the inline warning has no issue, otherwise after the user accepts the same
+     * text in a dialog. A warning still being checked is settled first under the in-sheet
+     * loader; its result is dropped when the selection changed meanwhile. Repeated
+     * confirmations while one is being handled are ignored.
+     */
+    fun onTimeConfirmed(
+        tour: TourProduct,
+        selectedDate: Date,
+        timeSlot: String,
+        slotPrice: Double?,
+        isFlexible: Boolean = false
+    ) {
+        if (isAddInProgress || !confirmGate.isIdle) return
+        val confirmed = ActivitySelection(selectedDate, timeSlot, isFlexible)
+        if (conflictSelection != confirmed) {
+            onActivitySelectionChanged(tour, selectedDate, timeSlot, isFlexible)
+        }
+        confirmGate.request(
+            isCurrent = { conflictSelection == confirmed },
+            onPending = { _addLoaderVisible.value = true }
+        ) { decision ->
+            when (decision) {
+                AddPlanConfirmDecision.Add ->
+                    addConfirmedActivity(tour, selectedDate, timeSlot, slotPrice, isFlexible)
+                AddPlanConfirmDecision.Dropped -> _addLoaderVisible.value = false
+                is AddPlanConfirmDecision.Confirm -> {
+                    _addLoaderVisible.value = false
+                    showAddPlanConflictDialog(
+                        message = decision.message,
+                        onAddAnyway = {
+                            if (confirmGate.release()) {
+                                addConfirmedActivity(tour, selectedDate, timeSlot, slotPrice, isFlexible)
+                            }
+                        },
+                        onClosed = { confirmGate.release() }
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * The inline card text of the current selection once settled; waits for the session's
+     * activity lookup first, since the card is only evaluated after it.
+     */
+    private suspend fun settledActivityConflictText(): String? {
+        if (conflictTour == null) conflictTourLookup?.join()
+        return conflictEvaluator.settledText()
+    }
+
+    /**
+     * Writes the confirmed slot unless it has passed in the city meanwhile. The tour is
+     * resolved once up front so the written segment uses the looked-up product, and a
+     * successful lookup is not repeated by the use case or by a reconfirm of the same activity.
+     */
+    private fun addConfirmedActivity(
+        tour: TourProduct,
+        selectedDate: Date,
+        timeSlot: String,
+        slotPrice: Double?,
+        isFlexible: Boolean
+    ) {
+        if (isAddInProgress) return
+        if (!isFlexible && AddPlanTimeRules.isStartInPast(selectedDate, timeSlot, CityTimeZones.nowInCity(planData?.selectedCity))) {
+            _addLoaderVisible.value = false
+            _addSegmentError.value = TimePickerHints.pastTimesUnavailableText()
+            return
+        }
+        isAddInProgress = true
+        _addLoaderVisible.value = true
+
+        if (isFlexible) {
+            createReservedActivitySegment(tour, selectedDate, timeSlot, slotPrice, isFlexible)
+            return
+        }
+
+        viewModelScope.launch {
+            val lookedUpTour = lookupResolvedTour(tour)
+            val resolvedTour = lookedUpTour ?: tour
+            val isTourResolved = lookedUpTour != null &&
+                resolvedTourCacheKey(tour.providerId, tour.productId) != null
+            createReservedActivitySegment(resolvedTour, selectedDate, timeSlot, slotPrice, isFlexible, isTourResolved)
+        }
+    }
+
+    /**
+     * Ends the time-sheet session: a confirmation still waiting for its route check or for
+     * the user's answer in the dialog is dropped.
+     */
+    fun onTimeSheetClosed() {
+        if (confirmGate.isIdle) return
+        confirmGate.reset()
+        _addLoaderVisible.value = false
+    }
+
+    /** Starts a new time-sheet session: hides the warning and forgets the previous activity and route legs. */
+    fun resetActivityConflict() {
+        confirmGate.reset()
+        conflictTourLookup?.cancel()
+        conflictTourLookup = null
+        conflictTour = null
+        conflictSelection = null
+        conflictEvaluator.reset()
+    }
+
+    /**
+     * Re-evaluates the inline schedule warning for the time sheet's current selection of
+     * [tour]. The card stays hidden for flexible or incomplete selections and until the
+     * activity's lookup, which starts on the first call of a session, has finished.
+     */
+    fun onActivitySelectionChanged(tour: TourProduct, date: Date?, timeSlot: String?, isFlexible: Boolean) {
+        conflictSelection = ActivitySelection(date, timeSlot, isFlexible)
+        conflictTour?.let {
+            evaluateActivityConflict(it)
+            return
+        }
+        conflictEvaluator.evaluate(null, null, emptyList())
+        if (conflictTourLookup != null) return
+        conflictTourLookup = viewModelScope.launch {
+            val resolvedTour = lookupResolvedTour(tour) ?: tour
+            coroutineContext.ensureActive()
+            conflictTour = resolvedTour
+            evaluateActivityConflict(resolvedTour)
+        }
+    }
+
+    private fun evaluateActivityConflict(tour: TourProduct) {
+        val selection = conflictSelection
+        val date = selection?.date
+        val timeSlot = selection?.timeSlot
+        if (selection == null || date == null || timeSlot == null || selection.isFlexible) {
+            conflictEvaluator.evaluate(null, null, emptyList())
+            return
+        }
+        val dateString = dayKeyFormat.format(date)
+        conflictEvaluator.evaluate(
+            candidate = activityCandidate(dateString, timeSlot, tour.duration),
+            coordinate = tour.firstCoordinate(),
+            daySlots = timeSlotsByDay[dateString].orEmpty()
+        )
+    }
+
+    /**
+     * The product-lookup result for [tour], reused while the same activity stays
+     * selected; only successful results of tours with a cache key are kept.
+     */
+    private suspend fun lookupResolvedTour(tour: TourProduct): TourProduct? {
+        val key = resolvedTourCacheKey(tour.providerId, tour.productId)
+            ?: return createReservedActivitySegmentUseCase.lookupResolvedTour(tour)
+        resolvedTourCache?.takeIf { it.first == key }?.let { return it.second }
+        return createReservedActivitySegmentUseCase.lookupResolvedTour(tour)
+            ?.also { resolvedTourCache = key to it }
+    }
+
+    /**
+     * The interval the reserved-activity segment occupies for conflict detection, before any
+     * wrap past midnight; an unknown duration is a point (end = start).
+     */
+    private fun activityCandidate(dateString: String, timeSlot: String, duration: Double?): ScheduleCandidate? {
+        val start = "$dateString $timeSlot".toDate() ?: return null
+        val minutes = ReservedActivityDuration.knownMinutes(duration) ?: 0
+        return ScheduleCandidate(start = start, end = Date(start.time + minutes * MILLIS_PER_MINUTE))
+    }
+
+    private fun TourProduct.firstCoordinate(): Coordinate? =
+        CreateReservedActivitySegmentUseCase.usableCoordinate(this)
+
+    /** Adds the just-created activity to the local day snapshot so later adds are checked against it. */
+    private fun markTimeSlotAdded(tour: TourProduct, dateString: String, timeSlot: String) {
+        val candidate = activityCandidate(dateString, timeSlot, tour.duration) ?: return
+        timeSlotsByDay.getOrPut(dateString) { mutableListOf() } += PlannedTimeSlot(
+            id = "added-${tour.productId}-$timeSlot",
+            title = tour.title.orEmpty(),
+            start = candidate.start,
+            end = candidate.end,
+            coordinate = tour.firstCoordinate()
+        )
+    }
+
+    /**
      * Confirm flow from [ActivityTimeSelectionBottomSheet]: creates the
      * reserved-activity segment, re-fetches the timeline, and only then emits the
-     * success event. The loader itself is the sheet's own inline overlay, driven by
-     * the caller (see [ACActivityListing.showTimeSelectionBottomSheet]) — this VM
-     * never shows a separate loader.
+     * success event. The loader is the sheet's own inline overlay, driven by
+     * [addLoaderVisible]; this VM never shows a separate loader.
      */
     fun createReservedActivitySegment(
         tour: TourProduct,
         selectedDate: Date,
         timeSlot: String,
         slotPrice: Double?,
-        isFlexible: Boolean = false
+        isFlexible: Boolean = false,
+        isTourResolved: Boolean = false
     ) {
         val dateString = dayKeyFormat.format(selectedDate)
 
@@ -608,6 +867,7 @@ class ACActivityListingVM @Inject constructor(
                         cityId = cityId,
                         slotPrice = slotPrice,
                         isFlexible = isFlexible,
+                        isTourResolved = isTourResolved,
                         excludedActivityIds = (
                             tripWideExcludedActivityIds +
                                 activityIdsByDay[dateString].orEmpty()
@@ -628,13 +888,15 @@ class ACActivityListingVM @Inject constructor(
                             TRPAnalyticsParam.TIME to timeSlot
                         )
                     )
+                    DeletedActivitiesStore.removeDeleted(preferences, tripHash, tour.productId)
                     markActivityAdded(tour, selectedDate)
+                    if (!isFlexible) markTimeSlotAdded(tour, dateString, timeSlot)
                     tour.productId?.let { TRPCore.notifyActivityAdded(it) }
                     refreshTimelineAfterSegment(tour, selectedDate)
                 }
-                .onFailure { t ->
-                    val msg = (t as? ErrorModel)?.errorDesc ?: t.message
-                    _addSegmentError.value = msg ?: getLanguageForKey(LanguageConst.COMMON_ERROR)
+                .onFailure {
+                    isAddInProgress = false
+                    _addSegmentError.value = getLanguageForKey(ApiErrorMapper.userMessageKey(it))
                 }
         }
     }
@@ -644,6 +906,7 @@ class ACActivityListingVM @Inject constructor(
     private fun refreshTimelineAfterSegment(tour: TourProduct, selectedDate: Date) {
         viewModelScope.launch {
             runCatching { fetchTimelineUseCase(FetchTimelineUseCase.Params(tripHash = tripHash)) }
+                .also { isAddInProgress = false }
                 .onSuccess { timeline ->
                     timelineRepository.cacheGeneratedTimeline(tripHash, timeline)
                     _addedToItinerarySuccess.value = AddedToItineraryResult(
@@ -651,9 +914,8 @@ class ACActivityListingVM @Inject constructor(
                         selectedDate = selectedDate
                     )
                 }
-                .onFailure { t ->
-                    val msg = (t as? ErrorModel)?.errorDesc ?: t.message
-                    _addSegmentError.value = msg ?: getLanguageForKey(LanguageConst.COMMON_ERROR)
+                .onFailure {
+                    _addSegmentError.value = getLanguageForKey(ApiErrorMapper.userMessageKey(it))
                 }
         }
     }
@@ -732,4 +994,30 @@ class ACActivityListingVM @Inject constructor(
         skeletonHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
+
+    private companion object {
+        const val MILLIS_PER_MINUTE = 60_000L
+        const val ADDED_BADGE_FALLBACK = "Added"
+    }
+}
+
+/**
+ * Index of [selectedDate]'s calendar day within [availableDays] (device-local
+ * "yyyy-MM-dd"), or [fallback] when the date is not one of the trip days.
+ */
+internal fun resolveAddedDayIndex(availableDays: List<Date>, selectedDate: Date, fallback: Int): Int {
+    val format = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val target = format.format(selectedDate)
+    val index = availableDays.indexOfFirst { format.format(it) == target }
+    return if (index >= 0) index else fallback
+}
+
+/**
+ * Cache key of a looked-up tour, "providerId:productId"; null when either id is
+ * missing, so such tours are never cached.
+ */
+internal fun resolvedTourCacheKey(providerId: Int, productId: String?): String? {
+    if (providerId <= 0) return null
+    val id = productId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return "$providerId:$id"
 }

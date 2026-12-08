@@ -265,7 +265,16 @@ object LanguageConst {
     const val ADD_PLAN_ACTIVITY_NOT_AVAILABLE_TRIP_DAYS = "addPlan.time.activityNotAvailableForTrip"
     const val ADD_PLAN_ACTIVITY_ALREADY_ADDED_EVERY_DAY = "addPlan.time.activityAlreadyAddedEveryDay"
     const val ADD_PLAN_POI_ALREADY_ADDED_DAY = "addPlan.time.placeAlreadyAddedDay"
+    const val ADD_PLAN_LISTING_ADDED = "addPlan.listing.added"
+    const val ADD_PLAN_ACTIVITY_ALREADY_ADDED_DAY = "addPlan.activity.alreadyAddedDay"
+    const val ADD_PLAN_ACTIVITY_ALREADY_ADDED_DAY_MOVED = "addPlan.activity.alreadyAddedDayMoved"
+    const val ADD_PLAN_UNAVAILABLE_DAYS_INFO = "addPlan.activity.unavailableDaysInfo"
     const val ADD_PLAN_CONFIRM_ADD_ACTIVITY = "addPlan.message.confirmAddActivity"
+    const val ADD_PLAN_CONFLICT_OVERLAP_SINGLE = "addPlan.conflict.overlapSingle"
+    const val ADD_PLAN_CONFLICT_OVERLAP_MULTIPLE = "addPlan.conflict.overlapMultiple"
+    const val ADD_PLAN_CONFLICT_TRAVEL_FROM_PREVIOUS = "addPlan.conflict.travelFromPrevious"
+    const val ADD_PLAN_CONFLICT_TRAVEL_TO_NEXT = "addPlan.conflict.travelToNext"
+    const val ADD_PLAN_CONFLICT_ADD_ANYWAY = "addPlan.conflict.addAnyway"
 
     // Categories (Smart Mode)
     const val ADD_PLAN_SELECT_CATEGORIES = "addPlan.label.selectCategories"
@@ -291,6 +300,8 @@ object LanguageConst {
     const val ADD_PLAN_FREE_CANCELLATION = "common.label.freeCancellation"
     const val ADD_PLAN_ACTIVITY = "addPlan.label.activity"
     const val ADD_PLAN_ACTIVITIES = "addPlan.label.activities"
+    const val ADD_PLAN_PLACE = "addPlan.label.place"
+    const val ADD_PLAN_PLACES = "addPlan.label.places"
     const val ACTIVITIES_FOUND = "addPlan.activitiesFound"
 
     // Activity Filters
@@ -326,8 +337,10 @@ object LanguageConst {
 
     // Time Picker Validation Messages
     const val ADD_PLAN_SELECT_START_TIME_FIRST = "addPlan.validation.selectStartTimeFirst"
-    const val ADD_PLAN_END_TIME_MUST_BE_AFTER_START = "addPlan.validation.endTimeMustBeAfterStart"
+    const val ADD_PLAN_END_TIME_BEFORE_START = "addPlan.time.endTimeBeforeStart"
     const val ADD_PLAN_END_TIME_CLEARED = "addPlan.message.endTimeCleared"
+    const val ADD_PLAN_LOCAL_TIME_HINT = "addPlan.time.localTimeHint"
+    const val ADD_PLAN_PAST_TIMES_UNAVAILABLE = "addPlan.time.pastTimesUnavailable"
 
     // =====================
     // POI DETAIL SCREEN
@@ -460,6 +473,7 @@ object LanguageConst {
     // Toast template — value uses iOS-style placeholders (%1$@ = name, %2$@ = day),
     // replaced on the Kotlin side via String.replace.
     const val ADD_PLAN_TOAST_ACTIVITY_ADDED = "addPlan.toast.activityAdded"
+    const val ADD_PLAN_TOAST_ITEM_REMOVED = "addPlan.toast.itemRemoved"
 
     // AddPlan — destination section titles (Cities list)
     const val ADD_PLAN_SECTION_CITIES_FOR_SELECTED_DATE = "addPlan.section.citiesForSelectedDate"

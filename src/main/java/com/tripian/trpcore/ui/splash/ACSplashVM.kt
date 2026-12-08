@@ -11,6 +11,7 @@ import com.tripian.trpcore.analytics.TRPAnalyticsScreen
 import com.tripian.trpcore.base.BaseViewModel
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.domain.DoLightLogin
+import com.tripian.trpcore.domain.LightLoginHandoff
 import com.tripian.trpcore.domain.model.itinerary.ItineraryCoordinate
 import com.tripian.trpcore.domain.model.itinerary.ItineraryWithActivities
 import com.tripian.trpcore.domain.model.itinerary.SegmentActivityItem
@@ -86,11 +87,14 @@ class ACSplashVM @Inject constructor(
      */
     val onShowMyTrips = SingleLiveEvent<Unit>()
 
+    private var itineraryHandedOff = false
+
+    /** Prepares the opening; a splash recreated after the itinerary was handed off does not prepare again. */
     override fun onViewCreated(savedInstanceState: Bundle?) {
         super.onViewCreated(savedInstanceState)
         TRPAnalytics.screen(TRPAnalyticsScreen.SPLASH)
         showFullScreenLoaderNoText()
-        prepare()
+        if (!itineraryHandedOff) prepare()
     }
 
     private fun prepare() {
@@ -116,6 +120,8 @@ class ACSplashVM @Inject constructor(
             }.onSuccess { itinerary ->
                 logSdkOpened(itinerary)
                 if (itinerary != null) {
+                    LightLoginHandoff.shared.mark(doLightLogin.resolveUniqueId(uniqueId))
+                    itineraryHandedOff = true
                     onItineraryReady.value = itinerary
                 } else if (TRPCore.host.createsTimelineFromScratchOnEmpty()) {
                     // No reservations → host policy: show the user's existing
@@ -207,37 +213,64 @@ class ACSplashVM @Inject constructor(
         val startDates = mutableListOf<String>()
         val endDates = mutableListOf<String>()
 
-        reservations.forEach { r ->
+        val parsed = reservations.map { r ->
             val uri = r.detailURL?.let { raw -> runCatching { Uri.parse(raw) }.getOrNull() }
             val startDate = uri?.getQueryParameter("startDate")
             val endDate = uri?.getQueryParameter("endDate")
             val serviceDate = r.date?.takeIf { it.length >= 10 }?.take(10)
             (serviceDate ?: startDate ?: endDate)?.let { startDates.add(it) }
             (serviceDate ?: endDate ?: startDate)?.let { endDates.add(it) }
+            ParsedReservation(
+                dto = r,
+                startDate = startDate,
+                endDate = endDate,
+                serviceDate = serviceDate,
+                productId = r.catalogueProductId
+                    ?: uri?.getQueryParameter("productID")
+                    ?: uri?.getQueryParameter("productId"),
+                zoneId = r.zoneId
+                    ?: uri?.getQueryParameter("destinationID")?.takeIf { it.isNotBlank() }
+                    ?: uri?.getQueryParameter("destinationId")?.takeIf { it.isNotBlank() }
+            )
+        }
 
-            val url = r.detailURL
-            val productId = r.catalogueProductId
-                ?: uri?.getQueryParameter("productID")
-                ?: uri?.getQueryParameter("productId")
-            val product = if (!productId.isNullOrBlank()) {
-                runCatching {
-                    lookupTourProductUseCase(
-                        LookupTourProductUseCase.Params(
-                            providerId = TRPCore.provider.id,
-                            productId = productId
+        val outcomes = ReservationLookups.resolveAll(
+            requests = parsed.map { ReservationLookups.Request(it.productId, it.zoneId) },
+            lookupProduct = { productId ->
+                ProductLookupOutcome.of(
+                    runCatching {
+                        lookupTourProductUseCase(
+                            LookupTourProductUseCase.Params(
+                                providerId = TRPCore.provider.id,
+                                productId = productId
+                            )
                         )
-                    ).data
-                }.getOrNull()
-            } else null
+                    }
+                )
+            },
+            lookupZone = { zoneId ->
+                ZoneCityLookup.of(ExperienceRepository.lookupCityIdFromDestination(zoneId))
+            },
+            cityListLoaded = tripRepository::hasCachedCities,
+            findCity = tripRepository::getCachedCityById,
+            awaitCityListRefresh = { tripRepository.awaitPendingCityRefresh() }
+        )
 
-            val zoneId = r.zoneId
-                ?: uri?.getQueryParameter("destinationID")?.takeIf { it.isNotBlank() }
-                ?: uri?.getQueryParameter("destinationId")?.takeIf { it.isNotBlank() }
-            val cityId = product?.cityId?.takeIf { it != 0 }
-                ?: zoneId?.let { ExperienceRepository.getCityIdFromDestination(it) }
-                ?: return@forEach
+        parsed.zip(outcomes).forEach { (reservation, outcome) ->
+            val r = reservation.dto
+            val startDate = reservation.startDate
+            val endDate = reservation.endDate
+            val serviceDate = reservation.serviceDate
+            val url = r.detailURL
+            val productId = reservation.productId
+            val lookup = outcome.lookup
+            val product = lookup.product
+            val placement = outcome.placement
+            val unresolved = lookup.failed || placement.unresolved
+            val cityId = placement.cityId
+            if (cityId == null && !unresolved) return@forEach
 
-            val city = tripRepository.getCachedCityById(cityId)
+            val city = placement.city
             val center = city?.coordinate
             val loc = product?.locations?.firstOrNull()
             // Activity coordinate: ONLY the product's real location. When absent,
@@ -251,12 +284,10 @@ class ACSplashVM @Inject constructor(
             // The destination (city) still needs a centre coordinate for the timeline.
             val centerLat = center?.lat ?: activityCoord?.lat
             val centerLng = center?.lng ?: activityCoord?.lng
-            if (centerLat == null || centerLng == null) {
-                return@forEach
-            }
-
-            // Destination — one per unique city, placed at the city centre.
-            if (!destinations.containsKey(cityId)) {
+            if (cityId == null || centerLat == null || centerLng == null) {
+                if (!unresolved) return@forEach
+            } else if (!destinations.containsKey(cityId)) {
+                // Destination — one per unique city, placed at the city centre.
                 destinations[cityId] = SegmentDestinationItem(
                     title = city?.name ?: product?.title.orEmpty(),
                     coordinate = "$centerLat,$centerLng",
@@ -296,17 +327,18 @@ class ACSplashVM @Inject constructor(
                     cityId = cityId,
                     cityName = city?.name,
                     countryName = city?.country?.name,
-                    lineId = r.juniperLineId
+                    lineId = r.juniperLineId,
+                    productLookupFailed = unresolved
                 )
             )
         }
 
-        if (destinations.isEmpty() && activities.isEmpty()) return null
+        // Host policy: the stored tripHash to resume (null when the host passes its own).
+        val storedHash = TRPCore.host.storedTripHash(preferences)
+        if (!ReservationItineraryGate.canOpen(destinations.size, activities.size, storedHash)) return null
 
         val start = startDates.minOrNull()
         val end = (endDates.maxOrNull() ?: start)?.let { plusDaysUtc(it, TRIP_END_PADDING_DAYS) }
-        // Host policy: the stored tripHash to resume (null when the host passes its own).
-        val storedHash = TRPCore.host.storedTripHash(preferences)
 
         return ItineraryWithActivities(
             startDatetime = toDatetime(start, "00:00"),
@@ -317,6 +349,15 @@ class ACSplashVM @Inject constructor(
             tripItems = activities
         )
     }
+
+    private data class ParsedReservation(
+        val dto: NexusReservationDto,
+        val startDate: String?,
+        val endDate: String?,
+        val serviceDate: String?,
+        val productId: String?,
+        val zoneId: String?
+    )
 
     /** Normalize a "yyyy-MM-dd" date (or null) into the SDK's "yyyy-MM-dd HH:mm". */
     private fun toDatetime(date: String?, time: String): String {

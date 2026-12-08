@@ -13,7 +13,9 @@ import com.tripian.trpcore.R
 import com.tripian.trpcore.base.BaseBottomDialogFragment
 import com.tripian.trpcore.base.TRPCore
 import com.tripian.trpcore.databinding.BottomSheetActivityTimeSelectionBinding
+import com.tripian.trpcore.domain.usecase.timeline.ReservedActivityDuration
 import com.tripian.trpcore.ui.timeline.adapter.DayFilterAdapter
+import com.tripian.trpcore.ui.timeline.addplan.TimePickerHints
 import com.tripian.trpcore.util.AlertType
 import com.tripian.trpcore.util.LanguageConst
 import com.tripian.trpcore.util.extensions.asIdsByDay
@@ -83,6 +85,13 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
     /** `yyyy-MM-dd` key of the step's original day; the disabled chip only surfaces on this date. */
     private var initialDayKey: String? = null
     private var lastSlideOffset: Float = 1f
+
+    /** Language key of the already-planned day notice, or null while the notice is hidden. */
+    private var alreadyPlannedNoticeKey: String? = null
+
+    private var onSelectionChangedListener: ((Date?, String?, Boolean) -> Unit)? = null
+    private var lastNotifiedSelection: Triple<Date?, String?, Boolean>? = null
+    private var scheduleWarningText: String? = null
 
     /**
      * Adds slack to swipe-to-dismiss: the base sheet runs with `skipCollapsed`,
@@ -160,6 +169,7 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
         viewModel.availableDateStrings.observe(viewLifecycleOwner) { available ->
             dayAdapter?.availableDateStrings = available
             jumpToFirstAvailableIfNeeded(available)
+            renderUnavailableDaysInfo()
         }
 
         viewModel.isUnavailableForTrip.observe(viewLifecycleOwner) { unavailable ->
@@ -187,6 +197,64 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
         } else {
             binding.tripUnavailableCard.visibility = View.GONE
         }
+        renderAlreadyPlannedNotice()
+        renderScheduleWarning()
+        renderUnavailableDaysInfo()
+    }
+
+    /** Shows the line under the day tiles while adding and at least one day renders grey. */
+    private fun renderUnavailableDaysInfo() {
+        val visible = !hideDaySelector && !isStepEditMode && TimePickerHints.showsUnavailableDaysInfo(
+            tripDays = availableDays.map { dayKeyFormatter.format(it) },
+            availableDays = viewModel.availableDateStrings.value,
+            unavailableForTrip = viewModel.isUnavailableForTrip.value == true
+        )
+        if (visible) binding.tvUnavailableDaysInfo.text = TimePickerHints.unavailableDaysInfoText()
+        binding.tvUnavailableDaysInfo.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    /** Shows the inline schedule warning unless the trip-wide unavailability card takes priority. */
+    private fun renderScheduleWarning() {
+        val text = scheduleWarningText?.takeIf { viewModel.isUnavailableForTrip.value != true }
+        val visibility = if (text != null) View.VISIBLE else View.GONE
+        val changed = binding.llScheduleWarning.visibility != visibility ||
+            binding.tvScheduleWarning.text?.toString() != text
+        binding.tvScheduleWarning.text = text
+        binding.llScheduleWarning.visibility = visibility
+        if (changed) adjustSlotScrollHeight()
+    }
+
+    /** Shows the already-planned notice unless the trip-wide unavailability card takes priority. */
+    private fun renderAlreadyPlannedNotice() {
+        val key = alreadyPlannedNoticeKey
+        if (key == null || viewModel.isUnavailableForTrip.value == true) {
+            binding.alreadyPlannedNoticeCard.visibility = View.GONE
+            return
+        }
+        val fallback = if (key == LanguageConst.ADD_PLAN_ACTIVITY_ALREADY_ADDED_DAY_MOVED) {
+            ALREADY_ADDED_DAY_MOVED_FALLBACK
+        } else {
+            ALREADY_ADDED_DAY_FALLBACK
+        }
+        binding.tvAlreadyPlannedNotice.text =
+            getLanguageForKey(key).takeIf { it.isNotBlank() && it != key } ?: fallback
+        binding.alreadyPlannedNoticeCard.visibility = View.VISIBLE
+    }
+
+    private fun showAlreadyPlannedNotice(key: String?) {
+        alreadyPlannedNoticeKey = key
+        renderAlreadyPlannedNotice()
+    }
+
+    private fun onDayTapped(position: Int, isSelectable: Boolean) {
+        if (isSelectable) {
+            showAlreadyPlannedNotice(null)
+            return
+        }
+        val day = availableDays.getOrNull(position) ?: return
+        if (viewModel.dayAvailability(day) == DayAvailability.ALREADY_PLANNED) {
+            showAlreadyPlannedNotice(LanguageConst.ADD_PLAN_ACTIVITY_ALREADY_ADDED_DAY)
+        }
     }
 
     private val dayKeyFormatter = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -201,6 +269,9 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
         }
         if (firstAvailableIndex < 0 || firstAvailableIndex == selectedDayIndex) return
 
+        if (viewModel.dayAvailability(current) == DayAvailability.ALREADY_PLANNED) {
+            showAlreadyPlannedNotice(LanguageConst.ADD_PLAN_ACTIVITY_ALREADY_ADDED_DAY_MOVED)
+        }
         selectedDayIndex = firstAvailableIndex
         selectedTimeSlot = null
         selectedPrice = null
@@ -220,6 +291,7 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
             binding.rvDays.visibility = View.GONE
         }
         updateContinueButtonState()
+        renderScheduleWarning()
     }
 
     private fun updateTexts() {
@@ -255,6 +327,7 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
             updateContinueButtonState()
             availableDays.getOrNull(index)?.let { viewModel.selectDate(it) }
         }
+        dayAdapter?.onDayTapped = ::onDayTapped
         binding.rvDays.apply {
             layoutManager = LinearLayoutManager(context, LinearLayoutManager.HORIZONTAL, false)
             adapter = dayAdapter
@@ -296,35 +369,14 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
         val timeSlot = selectedTimeSlot ?: return
 
         if (isStepEditMode) {
-            val endTime = calculateEndTimeFromDuration(timeSlot, favoriteDuration)
+            val endTime = ReservedActivityDuration.endTime(timeSlot, favoriteDuration)
             onStepTimeSelectedListener?.invoke(date, timeSlot, endTime, selectedPrice)
         } else if (isFavoriteMode) {
-            val endTime = calculateEndTimeFromDuration(timeSlot, favoriteDuration)
+            val endTime = ReservedActivityDuration.endTime(timeSlot, favoriteDuration)
             onFavoriteTimeSelectedListener?.invoke(date, timeSlot, endTime, false, selectedPrice)
         } else {
             val tour = activity ?: return
             onTimeSelectedListener?.invoke(tour, date, timeSlot, selectedPrice, false)
-        }
-    }
-
-    /**
-     * Calculate end time from start time and duration
-     */
-    private fun calculateEndTimeFromDuration(startTime: String, duration: Double?): String? {
-        if (duration == null || duration <= 0) return null
-
-        try {
-            val parts = startTime.split(":")
-            val startHour = parts[0].toInt()
-            val startMinute = parts[1].toInt()
-
-            val totalMinutes = startHour * 60 + startMinute + duration.toInt()
-            val endHour = (totalMinutes / 60) % 24
-            val endMinute = totalMinutes % 60
-
-            return String.format("%02d:%02d", endHour, endMinute)
-        } catch (e: Exception) {
-            return null
         }
     }
 
@@ -534,8 +586,9 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
 
     /**
      * Keeps the slot grid content-sized while collapsed and caps it to
-     * [MAX_SLOT_SCROLL_HEIGHT_RATIO] of the screen once expanded, so a long fully
-     * expanded list scrolls inside the grid instead of stretching the sheet.
+     * [MAX_SLOT_SCROLL_HEIGHT_RATIO] of the screen, less the visible schedule warning card,
+     * once expanded, so a long fully expanded list scrolls inside the grid instead of
+     * stretching the sheet; the cap never drops below [MIN_SLOT_SCROLL_HEIGHT_RATIO].
      */
     private fun adjustSlotScrollHeight() {
         val scroll = binding.scrollTimeSlots
@@ -543,9 +596,11 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
             setScrollHeight(scroll, ViewGroup.LayoutParams.WRAP_CONTENT)
             return
         }
-        val maxHeightPx = (resources.displayMetrics.heightPixels * MAX_SLOT_SCROLL_HEIGHT_RATIO).toInt()
+        val screenHeightPx = resources.displayMetrics.heightPixels
         scroll.post {
-            if (!isAdded) return@post
+            if (!isAdded || view == null) return@post
+            val maxHeightPx = ((screenHeightPx * MAX_SLOT_SCROLL_HEIGHT_RATIO).toInt() - scheduleWarningHeightPx())
+                .coerceAtLeast((screenHeightPx * MIN_SLOT_SCROLL_HEIGHT_RATIO).toInt())
             val contentHeight = binding.flexTimeSlots.height
             val target = if (contentHeight > maxHeightPx) maxHeightPx else ViewGroup.LayoutParams.WRAP_CONTENT
             setScrollHeight(scroll, target)
@@ -558,6 +613,22 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
             params.height = height
             scroll.layoutParams = params
         }
+    }
+
+    /** Height the schedule warning card takes in the sheet, margins included; 0 when hidden. */
+    private fun scheduleWarningHeightPx(): Int {
+        val card = binding.llScheduleWarning
+        if (card.visibility != View.VISIBLE) return 0
+        val margins = card.layoutParams as ViewGroup.MarginLayoutParams
+        val availableWidth = binding.root.width - margins.leftMargin - margins.rightMargin
+        if (availableWidth > 0) {
+            card.measure(
+                View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+            )
+        }
+        val cardHeight = if (availableWidth > 0) card.measuredHeight else card.height
+        return cardHeight + margins.topMargin + margins.bottomMargin
     }
 
     private fun updateTimeSlotSelection() {
@@ -580,6 +651,15 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
     private fun updateContinueButtonState() {
         val isValid = isFlexibleSelected || selectedTimeSlot != null
         binding.btnContinue.isEnabled = isValid
+        notifySelectionChanged()
+    }
+
+    private fun notifySelectionChanged() {
+        val listener = onSelectionChangedListener ?: return
+        val selection = Triple(availableDays.getOrNull(selectedDayIndex), selectedTimeSlot, isFlexibleSelected)
+        if (selection == lastNotifiedSelection) return
+        lastNotifiedSelection = selection
+        listener(selection.first, selection.second, selection.third)
     }
 
     private fun isSameDay(date1: Date, date2: Date): Boolean {
@@ -631,6 +711,21 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
     }
 
     /**
+     * Opt-in: [listener] receives the selected day, the selected slot ("HH:mm") and whether
+     * the flexible option is chosen, when the sheet opens and whenever one of them changes.
+     */
+    fun setOnSelectionChangedListener(listener: (Date?, String?, Boolean) -> Unit) {
+        onSelectionChangedListener = listener
+    }
+
+    /** Inline schedule warning above the continue button; null hides it. */
+    fun showScheduleWarning(text: String?) {
+        scheduleWarningText = text
+        if (view == null) return
+        renderScheduleWarning()
+    }
+
+    /**
      * Shows an inline loader inside this sheet while the host performs the
      * operation. Rendered by [BaseBottomDialogFragment] as an overlay over the
      * sheet's own view tree (no separate window).
@@ -663,7 +758,11 @@ class ActivityTimeSelectionBottomSheet : BaseBottomDialogFragment<BottomSheetAct
     companion object {
         const val TAG = "ActivityTimeSelectionBottomSheet"
         private const val MAX_SLOT_SCROLL_HEIGHT_RATIO = 0.4f
+        private const val MIN_SLOT_SCROLL_HEIGHT_RATIO = 0.15f
         private const val DISMISS_SLIDE_THRESHOLD = 0.7f
+        private const val ALREADY_ADDED_DAY_FALLBACK = "This activity is already in your plan on this day."
+        private const val ALREADY_ADDED_DAY_MOVED_FALLBACK =
+            "This activity is already in your plan on the day you were viewing. Another day has been selected."
         private const val ARG_ACTIVITY = "activity"
         private const val ARG_AVAILABLE_DAYS = "available_days"
         private const val ARG_INITIAL_SELECTED_DAY = "initial_selected_day"

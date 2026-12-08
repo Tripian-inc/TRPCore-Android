@@ -47,4 +47,16 @@
 
     </LinearLayout>
 
+    <ImageView
+        android:id="@+id/ivSelectedCheck"
+        android:layout_width="18dp"
+        android:layout_height="18dp"
+        android:layout_marginTop="6dp"
+        android:layout_marginEnd="6dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/trp_ic_check_circle"
+        android:visibility="gone"
+        app:layout_constraintEnd_toEndOf="@id/llContent"
+        app:layout_constraintTop_toTopOf="@id/llContent" />
+
 </androidx.constraintlayout.widget.ConstraintLayout>

@@ -22,6 +22,8 @@ import com.tripian.trpcore.databinding.BottomSheetAddPlanContainerBinding
 import com.tripian.trpcore.domain.model.timeline.AddPlanData
 import com.tripian.trpcore.domain.model.timeline.AddPlanStep
 import com.tripian.trpcore.domain.model.timeline.ManualCategory
+import com.tripian.trpcore.domain.model.timeline.PlannedTimeSlot
+import com.tripian.trpcore.domain.model.timeline.toSerializableTimeSlotsByDay
 import com.tripian.trpcore.ui.timeline.activity.ACActivityListing
 import com.tripian.trpcore.ui.timeline.poilisting.ACPOIListing
 import com.tripian.trpcore.ui.timeline.poilisting.POIListingType
@@ -252,7 +254,8 @@ class AddPlanContainerBottomSheet : BaseBottomDialogFragment<BottomSheetAddPlanC
                     planData = planData,
                     tripHash = tripHash,
                     plannedActivityIdsByDay = sharedVM.getPlannedActivityIdsByDay(),
-                    tripWideExcludedActivityIds = sharedVM.getTripWideExcludedActivityIds()
+                    tripWideExcludedActivityIds = sharedVM.getTripWideExcludedActivityIds(),
+                    plannedTimeSlotsByDay = sharedVM.getPlannedTimeSlotsByDay()
                 )
                 manualListingLauncher.launch(intent)
             }
@@ -264,7 +267,9 @@ class AddPlanContainerBottomSheet : BaseBottomDialogFragment<BottomSheetAddPlanC
                     listingType = POIListingType.PLACES_OF_INTEREST,
                     tripStartDate = sharedVM.tripStartDate(),
                     tripEndDate = sharedVM.tripEndDate(),
-                    plannedPoiIdsByDay = sharedVM.getPlannedPoiIdsByDay()
+                    plannedPoiIdsByDay = sharedVM.getPlannedPoiIdsByDay(),
+                    plannedTimeSlotsByDay = sharedVM.getPlannedTimeSlotsByDay(),
+                    dayTimeZones = sharedVM.dayTimeZones()
                 )
                 manualListingLauncher.launch(intent)
             }
@@ -276,7 +281,9 @@ class AddPlanContainerBottomSheet : BaseBottomDialogFragment<BottomSheetAddPlanC
                     listingType = POIListingType.EAT_AND_DRINK,
                     tripStartDate = sharedVM.tripStartDate(),
                     tripEndDate = sharedVM.tripEndDate(),
-                    plannedPoiIdsByDay = sharedVM.getPlannedPoiIdsByDay()
+                    plannedPoiIdsByDay = sharedVM.getPlannedPoiIdsByDay(),
+                    plannedTimeSlotsByDay = sharedVM.getPlannedTimeSlotsByDay(),
+                    dayTimeZones = sharedVM.dayTimeZones()
                 )
                 manualListingLauncher.launch(intent)
             }
@@ -315,6 +322,9 @@ class AddPlanContainerBottomSheet : BaseBottomDialogFragment<BottomSheetAddPlanC
          * @param plannedActivityIdsByDay "yyyy-MM-dd" → activity ids that day already
          *   holds; forwarded to the activity listing so the time selection sheet can
          *   block those days and exclude their ids from the created segment.
+         * @param plannedTimeSlotsByDay "yyyy-MM-dd" → timed plans of that day; the manual
+         *   listings check a new plan's time against them before adding it.
+         * @param dayTimeZones "yyyy-MM-dd" → IANA zone of the city that day belongs to.
          */
         fun newInstance(
             availableDays: List<Date>,
@@ -327,7 +337,9 @@ class AddPlanContainerBottomSheet : BaseBottomDialogFragment<BottomSheetAddPlanC
             plannedActivityIdsByDay: Map<String, List<String>> = emptyMap(),
             plannedPoiIdsByDay: Map<String, List<String>> = emptyMap(),
             tripWideExcludedActivityIds: List<String> = emptyList(),
-            defaultTravelers: Int = 1
+            defaultTravelers: Int = 1,
+            plannedTimeSlotsByDay: Map<String, List<PlannedTimeSlot>> = emptyMap(),
+            dayTimeZones: Map<String, String> = emptyMap()
         ): AddPlanContainerBottomSheet {
             return AddPlanContainerBottomSheet().apply {
                 arguments = Bundle().apply {
@@ -346,11 +358,16 @@ class AddPlanContainerBottomSheet : BaseBottomDialogFragment<BottomSheetAddPlanC
                         AddPlanContainerVM.ARG_PLANNED_POI_IDS,
                         plannedPoiIdsByDay.toSerializableIdsByDay()
                     )
+                    putSerializable(
+                        AddPlanContainerVM.ARG_PLANNED_TIME_SLOTS,
+                        plannedTimeSlotsByDay.toSerializableTimeSlotsByDay()
+                    )
                     putStringArrayList(
                         AddPlanContainerVM.ARG_TRIP_WIDE_EXCLUDED_IDS,
                         ArrayList(tripWideExcludedActivityIds)
                     )
                     putInt(AddPlanContainerVM.ARG_DEFAULT_TRAVELERS, defaultTravelers)
+                    putSerializable(AddPlanContainerVM.ARG_DAY_TIME_ZONES, HashMap(dayTimeZones))
                 }
             }
         }

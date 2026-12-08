@@ -52,6 +52,12 @@ class ActivityCardViewHolder(
         }
     }
 
+    /** Shows the "Added" badge with [label] when [isAdded]; hidden otherwise. */
+    fun bindAddedState(isAdded: Boolean, label: String) {
+        binding.tvAddedBadge.text = label
+        binding.tvAddedBadge.visibility = if (isAdded) View.VISIBLE else View.GONE
+    }
+
     private fun bindImage(imageUrl: String?) {
         if (!imageUrl.isNullOrEmpty()) {
             val cornerRadius = binding.root.context.resources.getDimensionPixelSize(R.dimen.trp_corner_radius_8dp)
