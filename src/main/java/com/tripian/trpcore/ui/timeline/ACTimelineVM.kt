@@ -290,6 +290,12 @@ class ACTimelineVM @Inject constructor(
      */
     private var timelineStale = false
 
+    /**
+     * True once this view model has started the open flow (login, languages, fetch or create);
+     * later view creations of a retained view model reattach to it instead of starting another.
+     */
+    private var openFlowStarted = false
+
     private val writesRunImmediately: Boolean
         get() = syncGate.isIdle && !timelineStale
 
@@ -314,11 +320,16 @@ class ACTimelineVM @Inject constructor(
 
     override fun onViewCreated(savedInstanceState: Bundle?) {
         super.onViewCreated(savedInstanceState)
+        if (openFlowStarted) {
+            logTimelineScreen()
+            return
+        }
+        openFlowStarted = true
 
-        _tripHash = arguments?.getString(TRPCore.EXTRA_TRIP_HASH) ?: ""
+        _tripHash = restoredTripHash(savedInstanceState)
         itinerary = arguments?.getParcelable(TRPCore.EXTRA_ITINERARY)
         uniqueId = arguments?.getString(TRPCore.EXTRA_UNIQUE_ID)
-        TRPAnalytics.screen(TRPAnalyticsScreen.TIMELINE, mapOf(TRPAnalyticsParam.TRIP_HASH to _tripHash))
+        logTimelineScreen()
 
         val language = arguments?.getString(TRPCore.EXTRA_APP_LANGUAGE)
         if (!language.isNullOrEmpty()) {
@@ -346,6 +357,26 @@ class ACTimelineVM @Inject constructor(
         performLightLoginInBackground()
 
         ensureLanguagesLoadedThenProceed()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle?) {
+        super.onSaveInstanceState(outState)
+        if (_tripHash.isNotEmpty()) {
+            outState?.putString(STATE_TRIP_HASH, _tripHash)
+        }
+    }
+
+    /**
+     * The timeline hash to open: the saved state's, then the launch intent's, so a timeline
+     * created here is reopened after process death instead of the one the intent was launched with.
+     */
+    private fun restoredTripHash(savedInstanceState: Bundle?): String =
+        savedInstanceState?.getString(STATE_TRIP_HASH)?.takeIf { it.isNotEmpty() }
+            ?: arguments?.getString(TRPCore.EXTRA_TRIP_HASH)
+            ?: ""
+
+    private fun logTimelineScreen() {
+        TRPAnalytics.screen(TRPAnalyticsScreen.TIMELINE, mapOf(TRPAnalyticsParam.TRIP_HASH to _tripHash))
     }
 
     /**
@@ -919,31 +950,26 @@ class ACTimelineVM @Inject constructor(
     }
 
     /**
-     * nexus: true when the stored timeline's date range overlaps the new
-     * itinerary's range (inclusive). When it doesn't, the timeline is recreated.
-     * Falls back to true (keep the timeline) when either range can't be parsed.
+     * True when the fetched timeline's own day range overlaps the itinerary's (inclusive), or
+     * when either range is unknown; see [TimelineResumePolicy]. Logs the decision.
      */
     private fun timelineDatesOverlapItinerary(
         timeline: Timeline,
         itineraryData: ItineraryWithActivities
     ): Boolean {
-        val days = calculateAvailableDays(timeline)
-        val existingStart = days.firstOrNull()
-        val existingEnd = days.lastOrNull()
-        val newStart = itineraryData.startDatetime.toDate()
-        val newEnd = itineraryData.endDatetime.toDate()
-        if (existingStart == null || existingEnd == null || newStart == null || newEnd == null) {
-            return true
-        }
-        // Overlap iff existingStart <= newEnd AND newStart <= existingEnd.
-        return !existingStart.after(newEnd) && !newStart.after(existingEnd)
+        val existing = TimelineResumePolicy.timelineDayRange(timeline)
+        val incoming = TimelineResumePolicy.itineraryDayRange(itineraryData)
+        val decision = TimelineResumePolicy.decide(existing, incoming)
+        Log.d(
+            RECONCILE_LOG_TAG,
+            "open decision=${decision.name.lowercase()} existing=${existing ?: "none"} incoming=${incoming ?: "none"}"
+        )
+        return decision == TimelineResumePolicy.Decision.RESUME
     }
 
     /**
-     * nexus: forget the stored timeline locally and create a fresh one for the
-     * new dates. The old timeline is intentionally NOT deleted on the server —
-     * we only clear the local stored hash so the next open resolves to the new
-     * trip.
+     * Forgets the stored timeline locally and creates a new one for the new dates. The old
+     * timeline stays on the server untouched.
      */
     private fun recreateTimelineForNewDates() {
         showFullScreenLoader(LanguageConst.LOADING_TEXT_GETTING_ITINERARY_PLAN, "")
@@ -3588,6 +3614,7 @@ class ACTimelineVM @Inject constructor(
 
     companion object {
         const val ARG_TRIP_HASH = "tripHash"
+        internal const val STATE_TRIP_HASH = "state_trip_hash"
         private const val NO_RECOMMENDATIONS_FALLBACK = "No recommendations found for this area"
         private const val ITEM_REMOVED_FALLBACK = "Removed from your plan"
         private const val STEP_TYPE_ACTIVITY = "activity"
