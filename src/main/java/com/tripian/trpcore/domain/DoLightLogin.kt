@@ -1,5 +1,6 @@
 package com.tripian.trpcore.domain
 
+import com.tripian.one.TokenManager
 import com.tripian.one.api.users.model.LoginResponse
 import com.tripian.trpcore.base.SuspendUseCase
 import com.tripian.trpcore.util.Preferences
@@ -19,6 +20,9 @@ class DoLightLogin @Inject constructor(
     /** The identity a light login with [uniqueId] signs in: the given id, or the device id when empty. */
     fun resolveUniqueId(uniqueId: String?): String =
         if (uniqueId.isNullOrEmpty()) getDeviceId(pref) else uniqueId
+
+    /** The access token of the current session, or null when no one is signed in. */
+    fun currentSessionToken(): String? = TokenManager.token?.idToken
 
     override suspend fun execute(params: Params): LoginResponse {
         val resolvedUniqueId = resolveUniqueId(params.uniqueId)

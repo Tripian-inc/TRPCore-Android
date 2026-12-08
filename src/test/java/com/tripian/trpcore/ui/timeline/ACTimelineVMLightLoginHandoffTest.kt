@@ -64,6 +64,7 @@ class ACTimelineVMLightLoginHandoffTest {
         previousCore = runCatching { TRPCore.core }.getOrNull()
         TRPCore.core = mockk<TRPCore>(relaxed = true)
         every { doLightLogin.resolveUniqueId(any()) } answers { firstArg<String?>().orEmpty().ifEmpty { "device" } }
+        every { doLightLogin.currentSessionToken() } returns "token-a"
         LightLoginHandoff.shared.clear()
     }
 
@@ -118,8 +119,8 @@ class ACTimelineVMLightLoginHandoffTest {
 
     @Test
     fun matchingHandoffSkipsTheLogin() = runTest {
-        LightLoginHandoff.shared.mark("user-a")
-        val vm = vm("user-a")
+        LightLoginHandoff.shared.mark("identity-a", "token-a", 86_400)
+        val vm = vm("identity-a")
 
         login(vm)
 
@@ -130,7 +131,7 @@ class ACTimelineVMLightLoginHandoffTest {
     @Test
     fun missingHandoffRunsTheLogin() = runTest {
         coEvery { doLightLogin(any()) } returns mockk(relaxed = true)
-        val vm = vm("user-a")
+        val vm = vm("identity-a")
 
         login(vm)
 
@@ -139,18 +140,40 @@ class ACTimelineVMLightLoginHandoffTest {
     }
 
     @Test
-    fun handoffForAnotherIdentityRunsTheLogin() = runTest {
+    fun accountSwitchLogsInTheRequestedIdentity() = runTest {
         coEvery { doLightLogin(any()) } returns mockk(relaxed = true)
-        LightLoginHandoff.shared.mark("user-b")
+        LightLoginHandoff.shared.mark("identity-b", "token-a", 86_400)
 
-        login(vm("user-a"))
+        login(vm("identity-a"))
+
+        coVerify(exactly = 1) { doLightLogin(match { it.uniqueId == "identity-a" }) }
+        coVerify(exactly = 0) { doLightLogin(match { it.uniqueId == "identity-b" }) }
+    }
+
+    @Test
+    fun sameIdentityWithChangedTokenRunsTheLogin() = runTest {
+        coEvery { doLightLogin(any()) } returns mockk(relaxed = true)
+        LightLoginHandoff.shared.mark("identity-a", "token-old", 86_400)
+
+        login(vm("identity-a"))
+
+        coVerify(exactly = 1) { doLightLogin(match { it.uniqueId == "identity-a" }) }
+    }
+
+    @Test
+    fun missingSessionTokenRunsTheLogin() = runTest {
+        coEvery { doLightLogin(any()) } returns mockk(relaxed = true)
+        every { doLightLogin.currentSessionToken() } returns null
+        LightLoginHandoff.shared.mark("identity-a", "token-a", 86_400)
+
+        login(vm("identity-a"))
 
         coVerify(exactly = 1) { doLightLogin(any()) }
     }
 
     @Test
     fun handoffWithoutUniqueIdMatchesTheDeviceIdentity() = runTest {
-        LightLoginHandoff.shared.mark("device")
+        LightLoginHandoff.shared.mark("device", "token-a", 86_400)
         val vm = vm(null)
 
         login(vm)

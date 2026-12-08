@@ -4,56 +4,129 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Pins the one-shot, identity-bound, time-limited splash to timeline login handoff. */
+/** Pins the one-shot, identity- and session-bound, time-limited splash to timeline login handoff. */
 class LightLoginHandoffTest {
 
     private var now = 1_000L
-    private val handoff = LightLoginHandoff(maxAgeMs = 500L) { now }
+    private val handoff = LightLoginHandoff(maxAgeMs = 30 * 60_000L) { now }
 
     @Test
-    fun markedIdentityIsConsumedOnceWithinMaxAge() {
-        handoff.mark("user-a")
-        now += 500
-        assertTrue(handoff.consume("user-a"))
-        assertFalse(handoff.consume("user-a"))
+    fun markedIdentityAndTokenAreConsumedOnceWithinMaxAge() {
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        now += 30 * 60_000L
+        assertTrue(handoff.consume("identity-a", "token-a"))
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun handoffIsRejectedJustAfterThirtyMinutes() {
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        now += 30 * 60_000L + 1
+        assertFalse(handoff.consume("identity-a", "token-a"))
     }
 
     @Test
     fun differentIdentityIsRejectedAndClearsTheHandoff() {
-        handoff.mark("user-a")
-        assertFalse(handoff.consume("user-b"))
-        assertFalse(handoff.consume("user-a"))
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        assertFalse(handoff.consume("identity-b", "token-a"))
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun differentTokenIsRejectedAndClearsTheHandoff() {
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        assertFalse(handoff.consume("identity-a", "token-b"))
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun nullTokenOnConsumeIsRejected() {
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        assertFalse(handoff.consume("identity-a", null))
     }
 
     @Test
     fun emptyIdentityMarkIsIgnored() {
-        handoff.mark("")
-        assertFalse(handoff.consume(""))
+        handoff.mark("", "token-a", LONG_LIVED)
+        assertFalse(handoff.consume("", "token-a"))
     }
 
     @Test
-    fun emptyMarkDoesNotReplaceAPendingHandoff() {
-        handoff.mark("user-a")
-        handoff.mark("")
-        assertTrue(handoff.consume("user-a"))
+    fun nullTokenMarkIsIgnored() {
+        handoff.mark("identity-a", null, LONG_LIVED)
+        assertFalse(handoff.consume("identity-a", null))
+        assertFalse(handoff.consume("identity-a", ""))
     }
 
     @Test
-    fun expiredHandoffIsRejected() {
-        handoff.mark("user-a")
-        now += 501
-        assertFalse(handoff.consume("user-a"))
+    fun emptyTokenMarkIsIgnored() {
+        handoff.mark("identity-a", "", LONG_LIVED)
+        assertFalse(handoff.consume("identity-a", ""))
+    }
+
+    @Test
+    fun ignoredMarksDoNotReplaceAPendingHandoff() {
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        handoff.mark("", "token-b", LONG_LIVED)
+        handoff.mark("identity-b", null, LONG_LIVED)
+        handoff.mark("identity-b", "", LONG_LIVED)
+        assertTrue(handoff.consume("identity-a", "token-a"))
     }
 
     @Test
     fun clearedHandoffIsRejected() {
-        handoff.mark("user-a")
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
         handoff.clear()
-        assertFalse(handoff.consume("user-a"))
+        assertFalse(handoff.consume("identity-a", "token-a"))
     }
 
     @Test
     fun consumeWithoutMarkIsRejected() {
-        assertFalse(handoff.consume("user-a"))
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun shortLivedTokenIsAcceptedAtItsValidityAndRejectedAfter() {
+        handoff.mark("identity-a", "token-a", 120)
+        now += 60_000L
+        assertTrue(handoff.consume("identity-a", "token-a"))
+
+        handoff.mark("identity-a", "token-a", 120)
+        now += 60_000L + 1
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun nullExpiryMarkIsIgnored() {
+        handoff.mark("identity-a", "token-a", null)
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun expiryWithinTheSafetyMarginMarkIsIgnored() {
+        handoff.mark("identity-a", "token-a", 60)
+        assertFalse(handoff.consume("identity-a", "token-a"))
+        handoff.mark("identity-a", "token-a", 30)
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun marksWithoutValidityDoNotReplaceAPendingHandoff() {
+        handoff.mark("identity-a", "token-a", LONG_LIVED)
+        handoff.mark("identity-b", "token-b", null)
+        handoff.mark("identity-b", "token-b", 60)
+        handoff.mark("identity-b", "token-b", 30)
+        assertTrue(handoff.consume("identity-a", "token-a"))
+    }
+
+    @Test
+    fun maxAgeStillCapsALongLivedToken() {
+        handoff.mark("identity-a", "token-a", 7 * 86_400)
+        now += 30 * 60_000L + 1
+        assertFalse(handoff.consume("identity-a", "token-a"))
+    }
+
+    private companion object {
+        const val LONG_LIVED = 86_400
     }
 }

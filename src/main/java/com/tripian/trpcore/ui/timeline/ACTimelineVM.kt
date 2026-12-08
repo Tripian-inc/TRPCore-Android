@@ -616,11 +616,16 @@ class ACTimelineVM @Inject constructor(
     /**
      * Performs light login in background immediately when ACTimeline opens.
      * Runs in parallel with language loading and onboarding. Skipped when the splash that
-     * opened this timeline has just logged the same identity in ([LightLoginHandoff]).
+     * opened this timeline has logged the same identity in and its session is still current
+     * ([LightLoginHandoff]).
      */
     private fun performLightLoginInBackground() {
         if (isLoginInProgress || isLoggedIn) return
-        if (LightLoginHandoff.shared.consume(doLightLogin.resolveUniqueId(uniqueId))) {
+        if (LightLoginHandoff.shared.consume(
+                doLightLogin.resolveUniqueId(uniqueId),
+                doLightLogin.currentSessionToken()
+            )
+        ) {
             isLoggedIn = true
             return
         }

@@ -16,6 +16,8 @@ import com.tripian.one.api.cities.model.City
 import com.tripian.one.api.timeline.model.Timeline
 import com.tripian.one.api.tour.model.TourProduct
 import com.tripian.one.api.tour.model.TourProductLookupResponse
+import com.tripian.one.api.users.model.LoginResponse
+import com.tripian.one.api.users.model.Token
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -73,8 +75,17 @@ class ACSplashVMLanguageTest {
         Dispatchers.resetMain()
     }
 
+    private fun signedInLightLogin(): DoLightLogin = mockk(relaxed = true) {
+        coEvery { this@mockk.invoke(any()) } returns LoginResponse().apply {
+            data = Token().apply {
+                idToken = "token-a"
+                expiresIn = 86_400
+            }
+        }
+    }
+
     private fun vm(
-        doLightLogin: DoLightLogin = mockk(relaxed = true),
+        doLightLogin: DoLightLogin = signedInLightLogin(),
         tripRepository: TripRepository = mockk(relaxed = true),
         lookupTourProductUseCase: LookupTourProductUseCase = mockk(relaxed = true),
         reservations: String? = null

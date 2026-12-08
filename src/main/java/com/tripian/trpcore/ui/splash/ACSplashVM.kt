@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Bundle
 import androidx.lifecycle.viewModelScope
 import com.google.gson.Gson
+import com.tripian.one.api.users.model.LoginResponse
 import com.tripian.trpcore.analytics.TRPAnalytics
 import com.tripian.trpcore.analytics.TRPAnalyticsEvent
 import com.tripian.trpcore.analytics.TRPAnalyticsParam
@@ -108,7 +109,7 @@ class ACSplashVM @Inject constructor(
         viewModelScope.launch {
             val languagesLoaded = async { loadLanguagesWithRetry() }
             runCatching {
-                doLightLogin(
+                val session = doLightLogin(
                     DoLightLogin.Params(
                         firstName = firstName,
                         lastName = lastName,
@@ -116,11 +117,11 @@ class ACSplashVM @Inject constructor(
                     )
                 )
                 TRPAnalytics.log(TRPAnalyticsEvent.LOGIN_SUCCESS)
-                buildItinerary()
-            }.onSuccess { itinerary ->
+                session to buildItinerary()
+            }.onSuccess { (session, itinerary) ->
                 logSdkOpened(itinerary)
                 if (itinerary != null) {
-                    LightLoginHandoff.shared.mark(doLightLogin.resolveUniqueId(uniqueId))
+                    handOffLogin(uniqueId, session)
                     itineraryHandedOff = true
                     onItineraryReady.value = itinerary
                 } else if (TRPCore.host.createsTimelineFromScratchOnEmpty()) {
@@ -133,6 +134,7 @@ class ACSplashVM @Inject constructor(
                     }.getOrDefault(emptyList())
                     languagesLoaded.await()
                     hideLottieLoading()
+                    handOffLogin(uniqueId, session)
                     if (notPast.isNotEmpty()) {
                         timelineRepository.cachedUserTimelines = notPast
                         onShowMyTrips.call()
@@ -146,6 +148,18 @@ class ACSplashVM @Inject constructor(
                 fail((t as? ErrorModel)?.errorDesc ?: t.message ?: "Failed to start")
             }
         }
+    }
+
+    /**
+     * Lets the timeline opened next reuse this login instead of signing the same identity in
+     * again, bound to the token [session] returned for that identity.
+     */
+    private fun handOffLogin(uniqueId: String?, session: LoginResponse) {
+        LightLoginHandoff.shared.mark(
+            doLightLogin.resolveUniqueId(uniqueId),
+            session.data?.idToken,
+            session.data?.expiresIn
+        )
     }
 
     /**
